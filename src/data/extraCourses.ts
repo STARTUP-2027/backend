@@ -1,241 +1,788 @@
-import { Course } from "../types.js";
+import type { Course } from "../types.js";
 
-export const SYSTEM_DESIGN_COURSE: Course = {
-  id: "system-design-distributed",
-  slug: "system-design-distributed",
-  title: "System Design & High-Scale Distributed Architecture",
-  tagline: "Design petabyte-scale systems: Consistent Hashing, Rate Limiters, Sharding & Eventual Consistency",
-  description:
-    "Master real-world system design from first principles. Learn capacity estimation, L4/L7 load balancing, distributed caching, consistent hashing rings, database sharding, and fault-tolerant consensus.",
-  category: "fullstack",
-  categoryLabel: "System Design & Architecture",
-  level: "Advanced",
-  duration: "24 Hours",
-  lessonsCount: 4,
-  studentsCount: 4120,
-  rating: 4.96,
-  reviewsCount: 890,
-  price: 0,
-  featured: true,
-  bestseller: true,
-  thumbnailUrl: "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=800&q=80",
-  bannerGradient: "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)",
-  instructor: {
-    name: "Dr. Aris Vance",
-    role: "Principal Systems Architect",
-    avatar: "AV",
-    company: "Astra Labs",
-  },
-  skills: ["System Design", "Consistent Hashing", "Database Sharding", "Redis Caching", "Rate Limiting", "CAP Theorem"],
-  modules: [
+export function buildFullCoursesCatalog(initialCourses: Course[]): Course[] {
+  const extraCourses: Course[] = [
     {
-      id: "sd-mod-1",
-      title: "Module 1: Traffic Routing, Load Balancing & Rate Limiting",
-      duration: "8 Hours",
-      lessons: [
+      id: "java-core-spring-boot",
+      slug: "java-core-spring-boot",
+      title: "Java 21 Core, Concurrency & Spring Boot",
+      tagline: "Master JVM Memory Internals, OOP, Streams, Virtual Threads & Production REST APIs.",
+      description:
+        "Complete Java engineering track from Stack/Heap internals, G1GC, generics, and Stream pipelines to Java 21 Virtual Threads and clean Spring Boot layered microservices.",
+      category: "fullstack",
+      categoryLabel: "Java & Backend",
+      level: "All Levels",
+      duration: "17 Hours",
+      lessonsCount: 9,
+      studentsCount: 16890,
+      rating: 4.8,
+      reviewsCount: 2780,
+      price: 0,
+      featured: true,
+      bestseller: false,
+      bannerGradient: "linear-gradient(135deg, #ea580c 0%, #f59e0b 100%)",
+      thumbnailUrl: "https://images.unsplash.com/photo-1517694712202-14dd9538aa97?auto=format&fit=crop&w=1200&q=80",
+      instructor: {
+        name: "Marcus Vance",
+        role: "Principal Java Architect",
+        avatar: "MV",
+        company: "Astra Enterprise",
+      },
+      skills: ["Java 21", "JVM Memory", "OOP & Records", "Streams API", "Spring Boot"],
+      modules: [
         {
-          id: "sd-1-1",
-          title: "L4 vs L7 Load Balancing & Global Anycast Routing",
-          duration: "28 min",
-          type: "video",
-          summary:
-            "Understand how modern API gateways distribute millions of RPS across regional clusters with zero single points of failure.",
-          notes: `# L4 vs L7 Load Balancing\n\n- **L4 (Transport Layer):** Routes packets based on IP + TCP/UDP port using NAT/DSR with ultra-low latency.\n- **L7 (Application Layer):** Terminates TLS, inspects HTTP headers/paths/cookies, and routes to specialized microservices.`,
-          codeSnippet: `// Token Bucket Rate Limiter (TypeScript)\nclass TokenBucket {\n  private tokens: number;\n  private lastRefill = Date.now();\n  constructor(private capacity: number, private refillPerSec: number) {\n    this.tokens = capacity;\n  }\n  allow(): boolean {\n    const now = Date.now();\n    this.tokens = Math.min(this.capacity, this.tokens + ((now - this.lastRefill) / 1000) * this.refillPerSec);\n    this.lastRefill = now;\n    if (this.tokens >= 1) { this.tokens -= 1; return true; }\n    return false;\n  }\n}\nconsole.log("Allowed:", new TokenBucket(5, 2).allow());`,
-          blocks: [
+          id: "java-mod-1",
+          title: "Module 1: JVM Internals, Memory Model & OOP",
+          duration: "6 Hours",
+          lessons: [
             {
-              id: "sd-blk-1",
-              type: "diagram",
-              title: "High-Scale Request Routing Flowchart",
-              diagramType: "flowchart",
-              diagramCode:
-                'flowchart LR\n  Client["Client App"] --> DNS["GeoDNS / Anycast"]\n  DNS --> WAF["Edge WAF & Rate Limiter"]\n  WAF --> L7["L7 API Gateway"]\n  L7 --> Cache["Redis Cluster"]\n  L7 --> Service["Stateless Microservices"]\n  Service --> DB[("Sharded PostgreSQL")]',
+              id: "java-1-1",
+              title: "Stack Frames, Heap Generations & Garbage Collection",
+              duration: "28 min",
+              type: "reading",
+              summary: "Understand how the JVM allocates objects, collects garbage, and executes bytecode.",
+              notes: "Threads each own a private Stack; objects live on the shared Heap.",
+              blocks: [
+                {
+                  id: "java-b-1",
+                  type: "rich_text",
+                  title: "JVM Runtime Data Areas",
+                  cardStyle: "bordered",
+                  textLayout: "split_left",
+                  sidePanelTitle: "Memory Quick Facts",
+                  sidePanelBody: "Stack: Method frames & local primitives (LIFO).\nHeap: Young (Eden/Survivor) + Old Gen.\nMetaspace: Class metadata.",
+                  content:
+                    "When a Java method is invoked, the JVM pushes a Stack Frame holding local primitives and object references. The actual object instances are allocated on the shared Heap.\nModern G1GC divides the heap into equal-sized regions and collects short-lived Eden objects quickly so stop-the-world pauses stay minimal.",
+                  inlineDownloads: [
+                    {
+                      id: "dl-java-1",
+                      label: "Java 21 JVM & Concurrency Notes",
+                      url: "https://example.com/java21-jvm.pdf",
+                      size: "1.6 MB",
+                      format: "pdf",
+                      position: "middle",
+                    },
+                  ],
+                },
+                {
+                  id: "java-b-2",
+                  type: "diagram",
+                  title: "JVM Compilation & Execution Flow",
+                  diagramMode: "visual",
+                  flowchartNodes: [
+                    { id: "j1", label: ".java Source", shape: "start", x: 30, y: 145, color: "amber" },
+                    { id: "j2", label: "javac -> Bytecode", shape: "process", x: 215, y: 145, color: "blue" },
+                    { id: "j3", label: "JIT HotSpot", shape: "decision", x: 400, y: 145, color: "indigo" },
+                    { id: "j4", label: "Native Machine Code", shape: "io", x: 555, y: 145, color: "emerald" },
+                  ],
+                  flowchartEdges: [
+                    { id: "je1", from: "j1", to: "j2" },
+                    { id: "je2", from: "j2", to: "j3" },
+                    { id: "je3", from: "j3", to: "j4", label: "Hot Path" },
+                  ],
+                },
+              ],
             },
-          ],
-          quizzes: [
             {
-              id: "sd-q-1",
-              question: "Which load balancer layer inspects HTTP URLs and JWT headers to route traffic?",
-              options: ["Layer 4 (TCP/UDP)", "Layer 7 (Application)", "Layer 2 (Data Link)", "Layer 3 (IP)"],
-              correctIndex: 1,
-              explanation:
-                "Layer 7 load balancers terminate TLS and parse HTTP paths, headers, and cookies before choosing a backend target.",
+              id: "java-1-2",
+              title: "Interfaces, Sealed Classes & Immutable Java Records",
+              duration: "26 min",
+              type: "code",
+              summary: "Model domain data concisely with Java 21 records and pattern matching.",
+              notes: "Records automatically generate constructors, equals, hashCode, and toString.",
+              blocks: [
+                {
+                  id: "java-b-3",
+                  type: "code",
+                  title: "Immutable Domain Record & Pattern Matching",
+                  codeLanguage: "java",
+                  codeSnippet: `public record OrderTotal(String currency, double amount) {}\n\nOrderTotal order = new OrderTotal("USD", 149.99);\nSystem.out.println(order.currency() + " " + order.amount());`,
+                  codeOutput: "USD 149.99",
+                },
+              ],
+            },
+            {
+              id: "java-1-3",
+              title: "Generics, Collections & HashMap Collision Internals",
+              duration: "30 min",
+              type: "reading",
+              summary: "How Java's HashMap transitions from linked lists to balanced red-black trees.",
+              notes: "Always override both equals() and hashCode() together.",
+              blocks: [
+                {
+                  id: "java-b-4",
+                  type: "quiz",
+                  quizQuestion: "What happens in Java 8+ HashMap when a single bucket exceeds TREEIFY_THRESHOLD (8) collisions?",
+                  quizOptions: [
+                    "It throws a HashCollisionException",
+                    "It converts the bucket's linked list into a balanced Red-Black Tree for O(log N) lookup",
+                    "It drops older keys",
+                    "It switches to an ArrayList",
+                  ],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "Treeifying buckets prevents worst-case O(N) hash-flooding lookups.",
+                  quizPoints: 25,
+                },
+              ],
             },
           ],
         },
         {
-          id: "sd-1-2",
-          title: "Distributed Rate Limiting: Token Bucket vs Sliding Window",
-          duration: "32 min",
-          type: "lab",
-          summary: "Implement atomic Redis Lua rate limiters that protect APIs from burst floods and DDoS.",
-          notes:
-            "# Distributed Rate Limiting\nUse Redis atomic Lua scripts or sorted sets to enforce per-user quotas across stateless API nodes.",
-          labObjective: "Implement a Token Bucket check that rejects requests once tokens drop below 1.",
-          expectedOutput: "Allowed: true",
-          codeSnippet: `const bucket = { tokens: 3, take() { if (this.tokens > 0) { this.tokens--; return true; } return false; } };\nconsole.log("Allowed:", bucket.take());`,
+          id: "java-mod-2",
+          title: "Module 2: Functional Streams & Java 21 Virtual Threads",
+          duration: "6 Hours",
+          lessons: [
+            {
+              id: "java-2-1",
+              title: "Streams API: Map, Filter, Collect & Optional Safety",
+              duration: "28 min",
+              type: "code",
+              summary: "Write declarative data pipelines without NullPointerExceptions.",
+              notes: "Intermediate operations are lazy until a terminal operation runs.",
+              blocks: [
+                {
+                  id: "java-b-5",
+                  type: "rich_text",
+                  title: "Lazy Evaluation in Java Streams",
+                  content:
+                    "Operations like `filter` and `map` do not execute until a terminal operation (`toList`, `reduce`, `collect`) is invoked.\nThis allows the stream pipeline to fuse steps and short-circuit on `findFirst()` without scanning the entire collection.",
+                },
+              ],
+            },
+            {
+              id: "java-2-2",
+              title: "Concurrency: CompletableFuture & Project Loom Virtual Threads",
+              duration: "32 min",
+              type: "reading",
+              summary: "Scale blocking I/O to hundreds of thousands of concurrent tasks with Virtual Threads.",
+              notes: "Virtual threads are lightweight JVM-managed threads mounted onto carrier OS threads.",
+              blocks: [
+                {
+                  id: "java-b-6",
+                  type: "callout",
+                  title: "When to Use Virtual Threads",
+                  calloutTone: "tip",
+                  calloutMessage: "Virtual threads shine for I/O-bound workloads (HTTP calls, DB queries). Avoid pinning them inside long synchronized blocks doing heavy I/O.",
+                },
+              ],
+            },
+            {
+              id: "java-2-3",
+              title: "Exception Handling & Clean Resource Management (try-with-resources)",
+              duration: "22 min",
+              type: "reading",
+              summary: "Prevent connection leaks using AutoCloseable and custom domain exceptions.",
+              notes: "Checked vs unchecked exceptions in modern service layers.",
+              blocks: [
+                {
+                  id: "java-b-7",
+                  type: "quiz",
+                  quizQuestion: "Which interface must a resource implement to work inside Java's try-with-resources block?",
+                  quizOptions: ["Serializable", "AutoCloseable", "Cloneable", "Comparable"],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "try-with-resources automatically invokes close() on any AutoCloseable object.",
+                  quizPoints: 20,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "java-mod-3",
+          title: "Module 3: Spring Boot REST APIs & Persistence",
+          duration: "5 Hours",
+          lessons: [
+            {
+              id: "java-3-1",
+              title: "Dependency Injection, IoC Container & Layered Architecture",
+              duration: "30 min",
+              type: "reading",
+              summary: "Structure Controller -> Service -> Repository layers with constructor injection.",
+              notes: "Prefer constructor injection over field @Autowired for testability.",
+              blocks: [
+                {
+                  id: "java-b-8",
+                  type: "image",
+                  imageUrl: "https://images.unsplash.com/photo-1555949963-ff9fe0c870eb?auto=format&fit=crop&w=1200&q=80",
+                  imageCaption: "Figure 3.1: Clean Spring Boot service & repository architecture",
+                  imageWidthPct: 85,
+                  imageMaxHeightPx: 300,
+                  imageAlign: "center",
+                  imageFit: "cover",
+                  imageRounded: "2xl",
+                },
+              ],
+            },
+            {
+              id: "java-3-2",
+              title: "Spring Data JPA, N+1 Query Prevention & Transactions",
+              duration: "34 min",
+              type: "reading",
+              summary: "Avoid N+1 SQL bottlenecks using JOIN FETCH and DTO projections.",
+              notes: "Use @Transactional(readOnly = true) on query methods.",
+              blocks: [
+                {
+                  id: "java-b-9",
+                  type: "checklist",
+                  title: "Spring Boot Production Checklist",
+                  checklistItems: [
+                    { id: "jc1", text: "Use constructor injection for required dependencies" },
+                    { id: "jc2", text: "Validate request DTOs with @Valid and Bean Validation" },
+                    { id: "jc3", text: "Prevent N+1 queries using JOIN FETCH or @EntityGraph" },
+                  ],
+                },
+              ],
+            },
+            {
+              id: "java-3-3",
+              title: "Java & Spring Boot Final Assessment",
+              duration: "25 min",
+              type: "quiz",
+              summary: "Complete the final Java mastery quiz to unlock your verified certificate.",
+              notes: "Reach 100% to claim your certificate.",
+              blocks: [
+                {
+                  id: "java-b-10",
+                  type: "quiz",
+                  quizQuestion: "Why is constructor injection recommended over field @Autowired in Spring Boot?",
+                  quizOptions: [
+                    "It skips dependency resolution",
+                    "It allows final immutable fields and easy unit testing without reflection",
+                    "It disables singleton scoping",
+                    "It is required by SQL databases",
+                  ],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "Constructor injection enforces required dependencies at compile time and supports immutable fields.",
+                  quizPoints: 50,
+                },
+              ],
+            },
+          ],
         },
       ],
     },
     {
-      id: "sd-mod-2",
-      title: "Module 2: Consistent Hashing, Caching & Database Sharding",
-      duration: "8 Hours",
-      lessons: [
+      id: "technical-english-communication",
+      slug: "technical-english-communication",
+      title: "Technical & Professional English Communication",
+      tagline: "Master Grammar Precision, Technical Writing, Executive Summaries & Interview Fluency.",
+      description:
+        "A practical communication course for engineers, students, and global teams. Learn active-voice clarity, BLUF technical writing, persuasive architecture RFCs, and structured STAR behavioral storytelling.",
+      category: "design",
+      categoryLabel: "English & Communication",
+      level: "All Levels",
+      duration: "9 Hours",
+      lessonsCount: 9,
+      studentsCount: 14300,
+      rating: 4.9,
+      reviewsCount: 1940,
+      price: 0,
+      featured: false,
+      bestseller: true,
+      bannerGradient: "linear-gradient(135deg, #0d9488 0%, #10b981 100%)",
+      thumbnailUrl: "https://images.unsplash.com/photo-1455390582262-044cdead277a?auto=format&fit=crop&w=1200&q=80",
+      instructor: {
+        name: "Clara Sterling",
+        role: "Executive Communication Coach",
+        avatar: "CS",
+        company: "Astra Academy",
+      },
+      skills: ["Active Voice", "Technical Writing", "STAR Interviews", "Presentations", "Grammar Precision"],
+      modules: [
         {
-          id: "sd-2-1",
-          title: "Consistent Hashing Rings & Virtual Nodes",
-          duration: "35 min",
-          type: "video",
-          summary: "Minimize key remapping when cache or storage nodes join or leave a distributed cluster.",
-          notes:
-            "# Consistent Hashing\nBy hashing both server IDs and keys onto a 0..2^32-1 ring with virtual nodes, adding or removing a node only moves ~1/N keys.",
-          blocks: [
+          id: "eng-mod-1",
+          title: "Module 1: Clarity, Active Voice & Grammar Precision",
+          duration: "3 Hours",
+          lessons: [
             {
-              id: "sd-blk-2",
-              type: "diagram",
-              title: "Consistent Hashing & Cache-Aside Flow",
-              diagramType: "flowchart",
-              diagramCode:
-                'flowchart TD\n  Req["Read Key K"] --> Ring["Hash Ring Lookup"]\n  Ring --> Hit{"Cache Hit?"}\n  Hit -- Yes --> Return["Return Cached Value"]\n  Hit -- No --> Shard["Query Primary DB Shard"]\n  Shard --> Populate["Write Back to Cache with TTL"]\n  Populate --> Return',
-            },
-          ],
-          quizzes: [
-            {
-              id: "sd-q-2",
-              question: "Why do production consistent hashing rings use virtual nodes (vnodes)?",
-              options: [
-                "To evenly balance key distribution and prevent hotspots across heterogeneous servers",
-                "To encrypt keys with AES-256",
-                "To bypass TCP handshakes",
-                "To disable replication",
+              id: "eng-1-1",
+              title: "Active Voice vs Passive Voice in Technical Writing",
+              duration: "22 min",
+              type: "reading",
+              summary: "Eliminate ambiguity by naming the actor and choosing strong, concrete verbs.",
+              notes: "Subject + Active Verb + Object makes ownership and cause unmistakable.",
+              blocks: [
+                {
+                  id: "eng-b-1",
+                  type: "rich_text",
+                  title: "Why Active Voice Builds Authority",
+                  cardStyle: "bordered",
+                  textLayout: "split_left",
+                  sidePanelTitle: "Before & After",
+                  sidePanelBody: "Passive: 'The latency was reduced by our team.'\nActive: 'Our team reduced API latency by 42%.'",
+                  content:
+                    "In engineering incidents and design docs, passive voice hides who took action ('Mistakes were made', 'The database was restarted').\nActive voice places the actor first, shortens the sentence by 20-30%, and makes ownership crystal clear.",
+                  inlineDownloads: [
+                    {
+                      id: "dl-eng-1",
+                      label: "Technical Writing Style Guide",
+                      url: "https://example.com/tech-writing-guide.pdf",
+                      size: "950 KB",
+                      format: "pdf",
+                      position: "bottom",
+                    },
+                  ],
+                },
+                {
+                  id: "eng-b-2",
+                  type: "quiz",
+                  quizQuestion: "Which sentence is written in clear, direct active voice?",
+                  quizOptions: [
+                    "The pull request was merged by the lead engineer.",
+                    "The lead engineer merged the pull request.",
+                    "A merge of the pull request occurred.",
+                    "It was decided that merging should happen.",
+                  ],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "The subject ('The lead engineer') directly performs the verb ('merged').",
+                  quizPoints: 20,
+                },
               ],
-              correctIndex: 0,
-              explanation: "Virtual nodes assign multiple positions per physical server on the ring, smoothing out key variance.",
+            },
+            {
+              id: "eng-1-2",
+              title: "Eliminating Filler Words & Nominalizations",
+              duration: "20 min",
+              type: "reading",
+              summary: "Replace wordy noun phrases ('make a decision') with crisp verbs ('decide').",
+              notes: "Cut 'in order to', 'due to the fact that', and 'basically'.",
+              blocks: [
+                {
+                  id: "eng-b-3",
+                  type: "callout",
+                  title: "Concise Editing Rule",
+                  calloutTone: "tip",
+                  calloutMessage: "Replace 'in order to' with 'to', and 'at this point in time' with 'now'. Every cut word respects your reader's time.",
+                },
+              ],
+            },
+            {
+              id: "eng-1-3",
+              title: "Tenses, Prepositions & Subject-Verb Agreement",
+              duration: "24 min",
+              type: "reading",
+              summary: "Avoid common global-team grammar traps in emails and status updates.",
+              notes: "Match singular/plural verbs to the true subject, not intervening prepositional phrases.",
+              blocks: [
+                {
+                  id: "eng-b-4",
+                  type: "quiz",
+                  quizQuestion: "Choose the grammatically correct sentence:",
+                  quizOptions: [
+                    "The list of failing tests are on the dashboard.",
+                    "The list of failing tests is on the dashboard.",
+                    "The list of failing tests were being on the dashboard.",
+                    "The list of failing test is on dashboard.",
+                  ],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "The singular subject 'list' takes the singular verb 'is'.",
+                  quizPoints: 20,
+                },
+              ],
             },
           ],
         },
         {
-          id: "sd-2-2",
-          title: "Horizontal Sharding, Read Replicas & CAP Theorem",
-          duration: "30 min",
-          type: "quiz",
-          summary: "Choose partition keys, avoid cross-shard joins, and balance consistency vs availability.",
-          notes:
-            "# Horizontal Sharding\nPick a high-cardinality shard key aligned with your primary query pattern (e.g., tenant_id or user_id).",
-          quizzes: [
+          id: "eng-mod-2",
+          title: "Module 2: Structured Writing, Emails & Documentation",
+          duration: "3 Hours",
+          lessons: [
             {
-              id: "sd-q-3",
-              question:
-                "According to the CAP theorem, during a network partition (P), a distributed data store must choose between:",
-              options: [
-                "Consistency (C) and Availability (A)",
-                "Compression (C) and Authentication (A)",
-                "Caching (C) and Auditing (A)",
-                "Latency and Storage",
+              id: "eng-2-1",
+              title: "BLUF (Bottom Line Up Front) for Busy Stakeholders",
+              duration: "25 min",
+              type: "reading",
+              summary: "Lead with your decision, ask, or status in the first two lines.",
+              notes: "BLUF structure: 1) Conclusion/Ask, 2) Key Context, 3) Next Steps.",
+              blocks: [
+                {
+                  id: "eng-b-5",
+                  type: "diagram",
+                  title: "BLUF Executive Message Structure",
+                  diagramMode: "visual",
+                  flowchartNodes: [
+                    { id: "e1", label: "1. Bottom Line / Ask", shape: "start", x: 35, y: 145, color: "emerald" },
+                    { id: "e2", label: "2. 3 Bullet Evidence", shape: "process", x: 245, y: 145, color: "blue" },
+                    { id: "e3", label: "3. Owner & Deadline", shape: "io", x: 455, y: 145, color: "indigo" },
+                  ],
+                  flowchartEdges: [
+                    { id: "ee1", from: "e1", to: "e2" },
+                    { id: "ee2", from: "e2", to: "e3" },
+                  ],
+                },
               ],
-              correctIndex: 0,
-              explanation:
-                "When a network partition occurs, nodes must either reject writes/reads to preserve Consistency (CP) or serve potentially stale data to remain Available (AP).",
+            },
+            {
+              id: "eng-2-2",
+              title: "Writing Crisp Bug Reports, PR Descriptions & RFCs",
+              duration: "26 min",
+              type: "reading",
+              summary: "Include Expected vs Actual behavior, reproduction steps, and trade-offs.",
+              notes: "Good documentation prevents 10 back-and-forth Slack messages.",
+              blocks: [
+                {
+                  id: "eng-b-6",
+                  type: "image",
+                  imageUrl: "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=1200&q=80",
+                  imageCaption: "Figure 2.1: Collaborating clearly across distributed engineering teams",
+                  imageWidthPct: 85,
+                  imageMaxHeightPx: 300,
+                  imageAlign: "center",
+                  imageFit: "cover",
+                  imageRounded: "2xl",
+                },
+              ],
+            },
+            {
+              id: "eng-2-3",
+              title: "Asynchronous Slack & Client Email Etiquette",
+              duration: "20 min",
+              type: "reading",
+              summary: "Replace vague 'Hi' messages with complete, respectful async context.",
+              notes: "Never send a bare 'Hey, got a minute?'—include the question in one message.",
+              blocks: [
+                {
+                  id: "eng-b-7",
+                  type: "checklist",
+                  title: "Async Message Checklist",
+                  checklistItems: [
+                    { id: "ec1", text: "State the question or blocker in the first message" },
+                    { id: "ec2", text: "Include relevant links, error logs, or screenshots" },
+                    { id: "ec3", text: "Propose a default option if waiting on approval" },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "eng-mod-3",
+          title: "Module 3: Spoken Fluency, Presentations & STAR Interviews",
+          duration: "3 Hours",
+          lessons: [
+            {
+              id: "eng-3-1",
+              title: "The STAR Framework for Behavioral Interviews",
+              duration: "28 min",
+              type: "reading",
+              summary: "Structure Situation, Task, Action, and quantified Result in 2 minutes.",
+              notes: "Spend 60% of your answer on YOUR specific Actions and measurable Results.",
+              blocks: [
+                {
+                  id: "eng-b-8",
+                  type: "rich_text",
+                  title: "Balancing S-T-A-R Timing",
+                  cardStyle: "accent",
+                  content:
+                    "Candidates often spend too long explaining the background Situation. Keep Situation + Task to 20 seconds, then focus on the specific technical Actions you took and the quantified Result (e.g., 'cut deploy time from 18 minutes to 4 minutes').",
+                },
+              ],
+            },
+            {
+              id: "eng-3-2",
+              title: "Pacing, Signposting & Handling Q&A Under Pressure",
+              duration: "24 min",
+              type: "reading",
+              summary: "Use verbal signposts ('First...', 'Turning to trade-offs...') and confident pauses.",
+              notes: "A 1-second silent pause sounds far more confident than 'um' or 'like'.",
+              blocks: [
+                {
+                  id: "eng-b-9",
+                  type: "callout",
+                  title: "Bridge Technique for Tough Questions",
+                  calloutTone: "info",
+                  calloutMessage: "When asked an unexpected question, pause 2 seconds, acknowledge the core point, and bridge to concrete evidence you know well.",
+                },
+              ],
+            },
+            {
+              id: "eng-3-3",
+              title: "English Communication Final Assessment",
+              duration: "20 min",
+              type: "quiz",
+              summary: "Complete the final communication check to earn your verified certificate.",
+              notes: "Finish this check to reach 100% completion.",
+              blocks: [
+                {
+                  id: "eng-b-10",
+                  type: "quiz",
+                  quizQuestion: "In the STAR interview framework, which two sections should make up the majority of your answer?",
+                  quizOptions: [
+                    "Situation and Task",
+                    "Action and quantified Result",
+                    "Introduction and Greeting",
+                    "Company History",
+                  ],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "Interviewers evaluate your personal ownership (Action) and impact (Result).",
+                  quizPoints: 50,
+                },
+              ],
             },
           ],
         },
       ],
     },
-  ],
-};
-
-export function buildFullCoursesCatalog(baseCourses: Course[]): Course[] {
-  const all: Course[] = [
-    ...baseCourses.map((c) => ({ ...c, modules: c.modules.map((m) => ({ ...m, lessons: [...m.lessons] })) })),
-    SYSTEM_DESIGN_COURSE,
+    {
+      id: "react-19-modern-architecture",
+      slug: "react-19-modern-architecture",
+      title: "React 19 & Modern Frontend Architecture",
+      tagline: "Master Hooks, Reconciliation, Server Components, Optimistic UI & Performance.",
+      description:
+        "Learn how React works under the hood and build resilient production web apps. Covers Fiber reconciliation, custom hooks, Server vs Client boundaries, useOptimistic, accessibility, and bundle optimization.",
+      category: "fullstack",
+      categoryLabel: "React & Frontend",
+      level: "Intermediate",
+      duration: "14 Hours",
+      lessonsCount: 9,
+      studentsCount: 19240,
+      rating: 4.9,
+      reviewsCount: 3110,
+      price: 29,
+      featured: true,
+      bestseller: true,
+      bannerGradient: "linear-gradient(135deg, #0284c7 0%, #38bdf8 100%)",
+      thumbnailUrl: "https://images.unsplash.com/photo-1633356122544-f134324a6cee?auto=format&fit=crop&w=1200&q=80",
+      instructor: {
+        name: "Maya Lin",
+        role: "Staff Frontend Architect",
+        avatar: "ML",
+        company: "Astra Web",
+      },
+      skills: ["React 19", "Custom Hooks", "Server Components", "TypeScript", "Core Web Vitals"],
+      modules: [
+        {
+          id: "react-mod-1",
+          title: "Module 1: Reconciliation, Fiber & Hooks Mental Model",
+          duration: "5 Hours",
+          lessons: [
+            {
+              id: "react-1-1",
+              title: "How React Renders: Virtual DOM, Keys & Fiber Reconciliation",
+              duration: "28 min",
+              type: "reading",
+              summary: "Understand why stable keys matter and what triggers component re-renders.",
+              notes: "Never use array index as a key for dynamic reorderable lists.",
+              blocks: [
+                {
+                  id: "react-b-1",
+                  type: "rich_text",
+                  title: "The Two Phases of a React Update",
+                  cardStyle: "bordered",
+                  textLayout: "split_left",
+                  sidePanelTitle: "Render vs Commit",
+                  sidePanelBody: "1. Render Phase: Pure calculation of next UI tree (interruptible).\n2. Commit Phase: Applies minimal DOM mutations synchronously.",
+                  content:
+                    "React calls your component functions during the Render phase to compute a lightweight description of the UI. It diffs that tree against the previous Fiber tree, then updates only the changed DOM nodes during the Commit phase.\nKeeping render functions pure (no side effects or random mutations) guarantees predictable UI.",
+                  inlineDownloads: [
+                    {
+                      id: "dl-react-1",
+                      label: "React 19 Hooks & Patterns PDF",
+                      url: "https://example.com/react19-patterns.pdf",
+                      size: "1.5 MB",
+                      format: "pdf",
+                      position: "bottom",
+                    },
+                  ],
+                },
+                {
+                  id: "react-b-2",
+                  type: "diagram",
+                  title: "React State Update Cycle",
+                  diagramMode: "visual",
+                  flowchartNodes: [
+                    { id: "rc1", label: "setState() Trigger", shape: "start", x: 30, y: 145, color: "emerald" },
+                    { id: "rc2", label: "Pure Render Phase", shape: "process", x: 215, y: 145, color: "blue" },
+                    { id: "rc3", label: "Fiber Tree Diff", shape: "decision", x: 400, y: 145, color: "amber" },
+                    { id: "rc4", label: "DOM Commit", shape: "io", x: 555, y: 145, color: "indigo" },
+                  ],
+                  flowchartEdges: [
+                    { id: "rce1", from: "rc1", to: "rc2" },
+                    { id: "rce2", from: "rc2", to: "rc3" },
+                    { id: "rce3", from: "rc3", to: "rc4", label: "Minimal Patch" },
+                  ],
+                },
+              ],
+            },
+            {
+              id: "react-1-2",
+              title: "useState, useReducer & Avoiding Stale Closures in useEffect",
+              duration: "30 min",
+              type: "code",
+              summary: "Write bug-free effects with proper cleanup and functional state updaters.",
+              notes: "Use functional updaters setCount(c => c + 1) when deriving from previous state.",
+              blocks: [
+                {
+                  id: "react-b-3",
+                  type: "code",
+                  title: "AbortController Cleanup in useEffect",
+                  codeLanguage: "tsx",
+                  codeSnippet: `useEffect(() => {\n  const ctrl = new AbortController();\n  fetch("/api/courses", { signal: ctrl.signal })\n    .then(r => r.json())\n    .then(setCourses)\n    .catch(() => {});\n  return () => ctrl.abort();\n}, []);`,
+                  codeOutput: "Prevents race conditions & memory leaks on fast navigation",
+                },
+              ],
+            },
+            {
+              id: "react-1-3",
+              title: "Custom Hooks & Compound Component Composition",
+              duration: "26 min",
+              type: "reading",
+              summary: "Extract reusable stateful logic without prop-drilling.",
+              notes: "Lift state only as high as needed, or compose children directly.",
+              blocks: [
+                {
+                  id: "react-b-4",
+                  type: "quiz",
+                  quizQuestion: "Why should you avoid using an array index as a React list key when items can be inserted or reordered?",
+                  quizOptions: [
+                    "Array indexes cause TypeScript errors",
+                    "React ties component state to the key, so shifting indexes mixes up item state",
+                    "Indexes are slower to hash",
+                    "Keys must be UUID strings only",
+                  ],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "Stable unique IDs ensure React preserves state and DOM nodes for the right item.",
+                  quizPoints: 25,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "react-mod-2",
+          title: "Module 2: React 19 Server Components & Optimistic UI",
+          duration: "5 Hours",
+          lessons: [
+            {
+              id: "react-2-1",
+              title: "Server Components vs Client Components ('use client' Boundary)",
+              duration: "30 min",
+              type: "reading",
+              summary: "Keep heavy data fetching and markdown parsing on the server with zero client JS.",
+              notes: "Push 'use client' boundaries as low down the component tree as possible.",
+              blocks: [
+                {
+                  id: "react-b-5",
+                  type: "image",
+                  imageUrl: "https://images.unsplash.com/photo-1587620962725-abab7fe55159?auto=format&fit=crop&w=1200&q=80",
+                  imageCaption: "Figure 2.1: Composing Server Components with interactive Client islands",
+                  imageWidthPct: 85,
+                  imageMaxHeightPx: 300,
+                  imageAlign: "center",
+                  imageFit: "cover",
+                  imageRounded: "2xl",
+                },
+              ],
+            },
+            {
+              id: "react-2-2",
+              title: "React 19 useActionState & useOptimistic for Instant UX",
+              duration: "32 min",
+              type: "reading",
+              summary: "Update UI immediately on user clicks while async mutations settle.",
+              notes: "useOptimistic automatically rolls back if the server request fails.",
+              blocks: [
+                {
+                  id: "react-b-6",
+                  type: "callout",
+                  title: "Zero-Latency Perceived Speed",
+                  calloutTone: "tip",
+                  calloutMessage: "Pair useOptimistic with idempotent backend endpoints so toggles like bookmarks and lesson completion feel instantaneous.",
+                },
+              ],
+            },
+            {
+              id: "react-2-3",
+              title: "Context Performance & External Store Subscriptions",
+              duration: "25 min",
+              type: "reading",
+              summary: "Prevent unnecessary subtree re-renders by splitting state and dispatch contexts.",
+              notes: "Memoize provider values with useMemo.",
+              blocks: [
+                {
+                  id: "react-b-7",
+                  type: "quiz",
+                  quizQuestion: "What is the main advantage of keeping 'use client' boundaries small and pushed to leaf components?",
+                  quizOptions: [
+                    "It disables CSS styling on the server",
+                    "It minimizes the JavaScript bundle shipped to the browser",
+                    "It prevents TypeScript compilation",
+                    "It forces all components to fetch via useEffect",
+                  ],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "Server Components send zero component JS to the client bundle.",
+                  quizPoints: 25,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "react-mod-3",
+          title: "Module 3: Performance, Accessibility & Production Testing",
+          duration: "4 Hours",
+          lessons: [
+            {
+              id: "react-3-1",
+              title: "Code Splitting, Lazy Loading & Core Web Vitals (LCP/INP)",
+              duration: "28 min",
+              type: "reading",
+              summary: "Optimize Largest Contentful Paint and Interaction to Next Paint.",
+              notes: "Use React.lazy + Suspense for heavy modal/editor chunks.",
+              blocks: [
+                {
+                  id: "react-b-8",
+                  type: "checklist",
+                  title: "Frontend Production Audit",
+                  checklistItems: [
+                    { id: "rc-chk-1", text: "Lazy-load heavy editors and charts with Suspense" },
+                    { id: "rc-chk-2", text: "Use semantic buttons, labels, and keyboard focus rings" },
+                    { id: "rc-chk-3", text: "Optimize images with explicit aspect ratios to prevent CLS" },
+                  ],
+                },
+              ],
+            },
+            {
+              id: "react-3-2",
+              title: "Accessible UI Patterns: Keyboard Navigation & ARIA",
+              duration: "24 min",
+              type: "reading",
+              summary: "Build inclusive modals, tabs, and forms that work with screen readers and keyboards.",
+              notes: "Native <button> and <label> elements handle keyboard accessibility automatically.",
+              blocks: [
+                {
+                  id: "react-b-9",
+                  type: "rich_text",
+                  title: "Semantic HTML First",
+                  content:
+                    "Before reaching for ARIA attributes, use native HTML elements (`<button>`, `<nav>`, `<main>`, `<label>`). Native controls provide built-in Enter/Space activation and focus management.",
+                },
+              ],
+            },
+            {
+              id: "react-3-3",
+              title: "React 19 Final Architecture Assessment",
+              duration: "22 min",
+              type: "quiz",
+              summary: "Pass the final React check to unlock 100% completion and your certificate.",
+              notes: "Complete this assessment to claim your verified React certificate.",
+              blocks: [
+                {
+                  id: "react-b-10",
+                  type: "quiz",
+                  quizQuestion: "Which hook lets you show an immediate temporary UI state while an async action is still pending?",
+                  quizOptions: ["useId", "useOptimistic", "useDebugValue", "useImperativeHandle"],
+                  quizCorrectIndex: 1,
+                  quizExplanation: "useOptimistic displays the optimistic state during the pending transition and reconciles once complete.",
+                  quizPoints: 50,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
   ];
 
-  for (const course of all) {
-    for (const mod of course.modules) {
-      for (const lesson of mod.lessons) {
-        if (!lesson.blocks || lesson.blocks.length === 0) {
-          lesson.blocks = [
-            {
-              id: `${lesson.id}-diag`,
-              type: "diagram",
-              title: `${lesson.title} — Architecture Flow`,
-              diagramType: "flowchart",
-              diagramCode: `flowchart LR\n  Input["Input / Request"] --> Core["${course.categoryLabel} Engine"]\n  Core --> Validate["Validation & Guardrails"]\n  Validate --> Output["Production Output"]`,
-            },
-          ];
-        }
-        if ((!lesson.quizzes || lesson.quizzes.length === 0) && !lesson.quiz) {
-          lesson.quizzes = [
-            {
-              id: `${lesson.id}-q1`,
-              question: `What is the primary engineering goal of "${lesson.title}"?`,
-              options: [
-                lesson.summary || "Build reliable, production-grade systems with clear invariants",
-                "Skip validation and hardcode secrets in client bundles",
-                "Avoid observability and automated testing",
-                "Store unbounded state in memory without limits",
-              ],
-              correctIndex: 0,
-              explanation: lesson.summary || "Production systems rely on clear invariants, validation, and observability.",
-            },
-          ];
-        }
-      }
-    }
-
-    if (course.modules.length < 2) {
-      course.modules.push({
-        id: `${course.id}-mod-2`,
-        title: `Module 2: Production Architecture, Flowcharts & Assessment`,
-        duration: "4.5 Hours",
-        lessons: [
-          {
-            id: `${course.id}-2-1`,
-            title: `${course.skills[0] || course.categoryLabel} Production Pipeline & Flowchart`,
-            duration: "26 min",
-            type: "reading",
-            summary: `End-to-end architectural blueprint and failure-mode checklist for ${course.title}.`,
-            notes: `# Production Blueprint\n\n- **Observability:** Emit structured logs, latency histograms, and trace IDs.\n- **Resilience:** Apply timeouts, bounded retries with jitter, and circuit breakers.\n- **Security:** Enforce least-privilege RBAC and strict input validation at every boundary.`,
-            blocks: [
-              {
-                id: `${course.id}-2-1-flow`,
-                type: "diagram",
-                title: "Production Execution Pipeline",
-                diagramType: "flowchart",
-                diagramCode: `flowchart TD\n  Req["Incoming Request"] --> Auth["Auth & RBAC Check"]\n  Auth --> Exec["${course.skills[0] || "Core"} Worker"]\n  Exec --> Telemetry["Metrics & Tracing"]\n  Telemetry --> Done["Verified Response"]`,
-              },
-            ],
-            codeSnippet: `// ${course.title} — Production Health & Verification\nconst pipeline = { module: "${course.slug}", status: "verified", checks: ["auth", "rate-limit", "telemetry"] };\nconsole.log(JSON.stringify(pipeline));`,
-          },
-          {
-            id: `${course.id}-2-2`,
-            title: `Module Assessment: ${course.skills[0] || course.categoryLabel} Mastery Test`,
-            duration: "20 min",
-            type: "quiz",
-            summary: `Verify your mastery of ${course.title} concepts before claiming your certificate.`,
-            notes: "# Module Mastery Assessment\nComplete the test below to unlock your module milestone badge.",
-            quizzes: [
-              {
-                id: `${course.id}-2-2-q1`,
-                question: `Which practice is essential when deploying ${course.skills[0] || course.categoryLabel} workloads to production?`,
-                options: [
-                  "Enforcing strict validation, observability, and least-privilege access",
-                  "Disabling error handling and timeouts",
-                  "Exposing admin credentials in frontend code",
-                  "Skipping database constraints and indexes",
-                ],
-                correctIndex: 0,
-                explanation: "Strict validation, observability, and least-privilege access prevent outages and security breaches.",
-              },
-            ],
-          },
-        ],
-      });
-    }
-
-    course.lessonsCount = course.modules.reduce((acc, m) => acc + m.lessons.length, 0);
-  }
-
-  return all;
+  return [...initialCourses, ...extraCourses];
 }

@@ -21,6 +21,9 @@ export interface AuthUser {
   isTrialActive: boolean;
   trialEndsAt: string | null;
   stripeCustomerId: string | null;
+  enterpriseOwnerId: string | null;
+  enterpriseOwnerName?: string | null;
+  enterpriseAccessActive?: boolean;
 }
 
 declare global {
@@ -69,9 +72,10 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
       is_trial_active: boolean;
       trial_ends_at: string | null;
       stripe_customer_id: string | null;
+      enterprise_owner_id: string | null;
       status: string;
     }>(
-      `SELECT id, email, name, role_id, subscription_tier, is_trial_active, trial_ends_at, stripe_customer_id, status
+      `SELECT id, email, name, role_id, subscription_tier, is_trial_active, trial_ends_at, stripe_customer_id, enterprise_owner_id, status
        FROM users WHERE id = $1 LIMIT 1`,
       [decoded.userId]
     );
@@ -90,6 +94,27 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
       );
     }
 
+    let enterpriseOwnerName: string | null = null;
+    let enterpriseAccessActive = false;
+    if (row.enterprise_owner_id) {
+      const ownerRes = await query<{ name: string; subscription_tier: SubscriptionTier; status: string }>(
+        `SELECT name, subscription_tier, status FROM users WHERE id = $1 LIMIT 1`,
+        [row.enterprise_owner_id]
+      );
+      const owner = ownerRes.rows[0];
+      if (owner && owner.status === "active" && owner.subscription_tier === "enterprise") {
+        tier = "enterprise";
+        isTrial = false;
+        enterpriseOwnerName = owner.name;
+        enterpriseAccessActive = true;
+      } else {
+        tier = "free";
+        isTrial = false;
+        enterpriseOwnerName = owner?.name || null;
+        enterpriseAccessActive = false;
+      }
+    }
+
     return {
       id: row.id,
       email: row.email,
@@ -99,6 +124,9 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
       isTrialActive: isTrial,
       trialEndsAt: row.trial_ends_at,
       stripeCustomerId: row.stripe_customer_id,
+      enterpriseOwnerId: row.enterprise_owner_id,
+      enterpriseOwnerName,
+      enterpriseAccessActive,
     };
   } catch {
     return null;

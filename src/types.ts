@@ -10,25 +10,67 @@ export type ContentBlockType =
   | "animation"
   | "resources";
 
+export interface FlowchartNode {
+  id: string;
+  label: string;
+  subtitle?: string;
+  shape: "start" | "process" | "decision" | "database" | "io";
+  x: number;
+  y: number;
+  color?: "emerald" | "blue" | "indigo" | "amber" | "rose" | "slate";
+}
+
+export interface FlowchartEdge {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface InlineDownloadLink {
+  id: string;
+  label: string;
+  url: string;
+  size?: string;
+  format?: string;
+  position?: "top" | "middle" | "bottom";
+}
+
 export interface ContentBlock {
   id: string;
   type: ContentBlockType;
   title?: string;
+  cardStyle?: "default" | "bordered" | "elevated" | "minimal" | "accent";
   // video
   videoUrl?: string;
   videoDuration?: string;
   videoProvider?: "youtube" | "vimeo" | "mp4" | "stream";
+  videoWidthPct?: number;
   timestamps?: Array<{ time: string; label: string; seconds?: number }>;
   transcript?: string;
   // rich_text
   content?: string;
+  textAlign?: "left" | "center" | "right" | "justify";
+  textLayout?: "single" | "two_column" | "split_left" | "split_right";
+  fontSize?: "sm" | "base" | "lg";
+  sidePanelTitle?: string;
+  sidePanelBody?: string;
+  inlineDownloads?: InlineDownloadLink[];
   // image
   imageUrl?: string;
   imageCaption?: string;
   imageLayout?: "full" | "contained" | "side";
+  imageWidthPct?: number;
+  imageMaxHeightPx?: number;
+  imageAlign?: "left" | "center" | "right";
+  imageFit?: "cover" | "contain";
+  imageRounded?: "none" | "lg" | "2xl";
   // diagram
+  diagramMode?: "visual" | "mermaid";
   diagramType?: "flowchart" | "architecture" | "sequence" | "state" | "pipeline";
   diagramCode?: string;
+  flowchartNodes?: FlowchartNode[];
+  flowchartEdges?: FlowchartEdge[];
   // code
   codeLanguage?: string;
   codeSnippet?: string;
@@ -42,6 +84,7 @@ export interface ContentBlock {
   quizCorrectIndex?: number;
   quizExplanation?: string;
   quizPoints?: number;
+  quizHint?: string;
   // checklist
   checklistItems?: Array<{ id: string; text: string; done?: boolean }>;
   // animation / embed

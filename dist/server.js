@@ -8,8 +8,8 @@ import crypto from "crypto";
 import dotenv from "dotenv";
 import { z } from "zod";
 import { query, checkDbHealth } from "./db/pool.js";
-import { optionalAuth, requireAuth, requireRole, signAccessToken, signRefreshToken, hasTierAccess, } from "./middleware/auth.js";
-import { syncPlansToStripe, syncPlansFromStripe, updatePlanAndSyncStripe, createCheckoutSession, handleStripeWebhook, } from "./services/stripeSync.js";
+import { optionalAuth, requireAuth, requireRole, signAccessToken, signRefreshToken, hasTierAccess, TIER_RANK, } from "./middleware/auth.js";
+import { syncPlansToStripe, syncPlansFromStripe, updatePlanAndSyncStripe, createCheckoutSession, handleStripeWebhook, syncUserSubscriptionFromStripe, } from "./services/stripeSync.js";
 dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -119,7 +119,7 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
         .toUpperCase()
         .slice(0, 2);
     const inserted = await query(`INSERT INTO users (email, password_hash, name, avatar, role_id, subscription_tier, is_trial_active, trial_ends_at)
-     VALUES ($1,$2,$3,$4,'student','starter',TRUE, NOW() + INTERVAL '3 days')
+     VALUES ($1,$2,$3,$4,'student','free',FALSE, NULL)
      RETURNING id, email, name, avatar, title, role_id, subscription_tier, xp, streak, is_trial_active, trial_ends_at`, [email, passwordHash, parsed.data.name.trim(), avatar || "AA"]);
     const user = inserted.rows[0];
     const accessToken = signAccessToken({ userId: user.id, role: user.role_id });
@@ -177,15 +177,35 @@ app.post("/api/auth/logout", async (req, res) => {
 app.get("/api/user/profile", requireAuth, async (req, res) => {
     const userRes = await query(`SELECT id, email, name, avatar, title, role_id AS role, subscription_tier AS "subscriptionTier",
             xp, streak, daily_problems_solved AS "dailyProblemsSolved", is_trial_active AS "isTrialActive",
-            trial_ends_at AS "trialEndsAt", stripe_customer_id AS "stripeCustomerId"
+            trial_ends_at AS "trialEndsAt", stripe_customer_id AS "stripeCustomerId",
+            enterprise_owner_id AS "enterpriseOwnerId"
      FROM users WHERE id = $1`, [req.user.id]);
-    const enrolled = await query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [req.user.id]);
+    let enrolledCourseIds = [];
+    if (req.user.enterpriseOwnerId) {
+        if (req.user.enterpriseAccessActive) {
+            const ownerEnrolled = await query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [
+                req.user.enterpriseOwnerId,
+            ]);
+            enrolledCourseIds = ownerEnrolled.rows.map((r) => r.course_id);
+        }
+        else {
+            enrolledCourseIds = [];
+        }
+    }
+    else {
+        const enrolled = await query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [req.user.id]);
+        enrolledCourseIds = enrolled.rows.map((r) => r.course_id);
+    }
     const completed = await query(`SELECT lesson_id FROM lesson_progress WHERE user_id = $1`, [req.user.id]);
     res.json({
         success: true,
         user: {
             ...userRes.rows[0],
-            enrolledCourseIds: enrolled.rows.map((r) => r.course_id),
+            subscriptionTier: req.user.subscriptionTier,
+            enterpriseOwnerId: req.user.enterpriseOwnerId,
+            enterpriseOwnerName: req.user.enterpriseOwnerName || null,
+            enterpriseAccessActive: Boolean(req.user.enterpriseAccessActive),
+            enrolledCourseIds,
             completedLessonIds: completed.rows.map((r) => r.lesson_id),
         },
     });
@@ -264,6 +284,13 @@ app.get("/api/subscription/invoices", requireAuth, async (req, res) => {
     res.json({ success: true, page, limit, total, totalPages: Math.ceil(total / limit) || 1, data: rows });
 });
 app.post("/api/subscription/checkout", requireAuth, async (req, res) => {
+    if (req.user.enterpriseOwnerId) {
+        res.status(403).json({
+            success: false,
+            message: "Enterprise team members cannot manage billing. Contact your Enterprise subscription holder.",
+        });
+        return;
+    }
     const schema = z.object({
         planId: z.enum(["starter", "pro", "enterprise"]),
         interval: z.enum(["monthly", "annual"]).default("monthly"),
@@ -274,19 +301,137 @@ app.post("/api/subscription/checkout", requireAuth, async (req, res) => {
         return;
     }
     try {
-        const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+        const frontendUrl = (typeof req.headers.origin === "string" && req.headers.origin) ||
+            process.env.FRONTEND_URL ||
+            "http://localhost:3001";
         const session = await createCheckoutSession({
             userId: req.user.id,
             planId: parsed.data.planId,
             interval: parsed.data.interval,
             successUrl: `${frontendUrl}/dashboard?checkout=success`,
-            cancelUrl: `${frontendUrl}/pricing?checkout=canceled`,
+            cancelUrl: `${frontendUrl}/dashboard?checkout=canceled`,
         });
         res.json({ success: true, ...session });
     }
     catch (err) {
         res.status(500).json({ success: false, message: err.message });
     }
+});
+// Upgrade or Downgrade Subscription Plan (Normal Users & Enterprise Holders)
+app.post("/api/subscription/change-plan", requireAuth, async (req, res) => {
+    if (req.user.enterpriseOwnerId) {
+        res.status(403).json({
+            success: false,
+            message: "Enterprise team members cannot change plans on their own.",
+        });
+        return;
+    }
+    const schema = z.object({
+        planId: z.enum(["free", "starter", "pro", "enterprise"]),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ success: false, message: "Invalid planId" });
+        return;
+    }
+    const targetTier = parsed.data.planId;
+    if (targetTier !== "free" && TIER_RANK[targetTier] > TIER_RANK[req.user.subscriptionTier]) {
+        res.status(402).json({
+            success: false,
+            requiresCheckout: true,
+            message: "Upgrading to a paid plan requires Stripe Checkout payment.",
+        });
+        return;
+    }
+    await query(`UPDATE users SET subscription_tier = $1, is_trial_active = FALSE, trial_ends_at = NULL WHERE id = $2`, [targetTier, req.user.id]);
+    res.json({
+        success: true,
+        subscriptionTier: targetTier,
+        message: targetTier === "free"
+            ? "Plan downgraded to Free Explorer. Any Enterprise team seats under your account have lost Enterprise access."
+            : `Subscription updated to ${targetTier.toUpperCase()}.`,
+    });
+});
+// Enterprise Team Management (Create & Remove Sub-Users under Enterprise Seat Limit)
+app.get("/api/enterprise/team", requireAuth, async (req, res) => {
+    if (req.user.enterpriseOwnerId || req.user.subscriptionTier !== "enterprise") {
+        res.status(403).json({
+            success: false,
+            message: "Active Enterprise subscription holder account required.",
+        });
+        return;
+    }
+    const [planRes, membersRes, enrolledRes] = await Promise.all([
+        query(`SELECT limits FROM subscription_plans WHERE id = 'enterprise' LIMIT 1`),
+        query(`SELECT id, name, email, avatar, xp, streak, status, created_at AS "createdAt"
+       FROM users WHERE enterprise_owner_id = $1 ORDER BY created_at DESC`, [req.user.id]),
+        query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [req.user.id]),
+    ]);
+    const maxSeats = Number(planRes.rows[0]?.limits?.maxTeamSeats || 50);
+    res.json({
+        success: true,
+        maxSeats,
+        usedSeats: membersRes.rows.length,
+        members: membersRes.rows,
+        ownerEnrolledCourseIds: enrolledRes.rows.map((r) => r.course_id),
+    });
+});
+app.post("/api/enterprise/team", requireAuth, async (req, res) => {
+    if (req.user.enterpriseOwnerId || req.user.subscriptionTier !== "enterprise") {
+        res.status(403).json({
+            success: false,
+            message: "Only an active Enterprise subscription holder can create team members.",
+        });
+        return;
+    }
+    const schema = z.object({
+        name: z.string().min(2),
+        email: z.string().email(),
+        password: z.string().min(6),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ success: false, message: "Name, valid email, and password (6+ chars) are required." });
+        return;
+    }
+    const [planRes, countRes] = await Promise.all([
+        query(`SELECT limits FROM subscription_plans WHERE id = 'enterprise' LIMIT 1`),
+        query(`SELECT COUNT(*)::int AS count FROM users WHERE enterprise_owner_id = $1`, [req.user.id]),
+    ]);
+    const maxSeats = Number(planRes.rows[0]?.limits?.maxTeamSeats || 50);
+    const usedSeats = countRes.rows[0].count;
+    if (usedSeats >= maxSeats) {
+        res.status(403).json({
+            success: false,
+            message: `Enterprise seat limit reached (${usedSeats}/${maxSeats}). Remove an existing member to free a seat.`,
+        });
+        return;
+    }
+    const email = parsed.data.email.trim().toLowerCase();
+    const existing = await query(`SELECT id FROM users WHERE email = $1`, [email]);
+    if ((existing.rowCount ?? 0) > 0) {
+        res.status(409).json({ success: false, message: "An account with this email already exists." });
+        return;
+    }
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+    const avatar = parsed.data.name
+        .split(" ")
+        .map((p) => p[0])
+        .join("")
+        .toUpperCase()
+        .slice(0, 2);
+    const inserted = await query(`INSERT INTO users (email, password_hash, name, avatar, title, role_id, subscription_tier, is_trial_active, enterprise_owner_id)
+     VALUES ($1,$2,$3,$4,'Enterprise Team Member','student','free',FALSE,$5)
+     RETURNING id, name, email, avatar, created_at AS "createdAt"`, [email, passwordHash, parsed.data.name.trim(), avatar || "TM", req.user.id]);
+    res.status(201).json({ success: true, member: inserted.rows[0] });
+});
+app.delete("/api/enterprise/team/:memberId", requireAuth, async (req, res) => {
+    if (req.user.enterpriseOwnerId || req.user.subscriptionTier !== "enterprise") {
+        res.status(403).json({ success: false, message: "Enterprise subscription holder required." });
+        return;
+    }
+    await query(`UPDATE users SET enterprise_owner_id = NULL, subscription_tier = 'free' WHERE id = $1 AND enterprise_owner_id = $2`, [req.params.memberId, req.user.id]);
+    res.json({ success: true, message: "Team member removed and seat freed." });
 });
 // Admin Stripe Sync & Plan Price/Metadata Control (no manual Stripe dashboard config needed)
 app.post("/api/admin/stripe/sync-plans", requireAuth, requireRole("admin"), async (_req, res) => {
@@ -495,11 +640,51 @@ app.post("/api/enroll", requireAuth, async (req, res) => {
         res.status(400).json({ success: false, message: "courseId is required" });
         return;
     }
+    // Enterprise sub-users CANNOT enroll in courses on their own
+    if (req.user.enterpriseOwnerId) {
+        res.status(403).json({
+            success: false,
+            message: "Enterprise team members cannot enroll in courses on their own. Only your Enterprise subscription holder can enroll in courses.",
+        });
+        return;
+    }
+    const [courseRes, planRes, enrollCountRes, alreadyRes] = await Promise.all([
+        query(`SELECT id, required_tier FROM courses WHERE id = $1 LIMIT 1`, [courseId]),
+        query(`SELECT limits FROM subscription_plans WHERE id = $1 LIMIT 1`, [req.user.subscriptionTier]),
+        query(`SELECT COUNT(*)::int AS count FROM enrollments WHERE user_id = $1`, [req.user.id]),
+        query(`SELECT 1 FROM enrollments WHERE user_id = $1 AND course_id = $2`, [req.user.id, courseId]),
+    ]);
+    const course = courseRes.rows[0];
+    if (!course) {
+        res.status(404).json({ success: false, message: "Course not found" });
+        return;
+    }
+    const courseTier = (course.required_tier || "free");
+    if (TIER_RANK[req.user.subscriptionTier] < TIER_RANK[courseTier]) {
+        res.status(403).json({
+            success: false,
+            message: `This course requires the ${courseTier.toUpperCase()} plan or higher. Please upgrade your subscription.`,
+        });
+        return;
+    }
+    const maxCourses = planRes.rows[0]?.limits?.maxCoursesAccess;
+    if ((alreadyRes.rowCount ?? 0) === 0 &&
+        maxCourses !== undefined &&
+        maxCourses !== "unlimited" &&
+        enrollCountRes.rows[0].count >= Number(maxCourses)) {
+        res.status(403).json({
+            success: false,
+            message: `Your ${req.user.subscriptionTier.toUpperCase()} plan allows up to ${maxCourses} enrolled courses. Upgrade to unlock more courses.`,
+        });
+        return;
+    }
     await query(`INSERT INTO enrollments (user_id, course_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [
         req.user.id,
         courseId,
     ]);
-    await query(`UPDATE users SET xp = xp + 50 WHERE id = $1`, [req.user.id]);
+    if ((alreadyRes.rowCount ?? 0) === 0) {
+        await query(`UPDATE users SET xp = xp + 50 WHERE id = $1`, [req.user.id]);
+    }
     res.json({ success: true, message: "Enrolled successfully" });
 });
 app.post("/api/courses/:courseId/lessons/:lessonId/complete", requireAuth, async (req, res) => {
@@ -984,6 +1169,30 @@ app.post("/api/admin/templates/:id/favorite", requireAuth, requireRole("admin", 
     else {
         await query(`INSERT INTO user_favorite_templates (user_id, template_id) VALUES ($1,$2)`, [req.user.id, req.params.id]);
         res.json({ success: true, isFavorite: true });
+    }
+});
+app.post("/api/subscription/sync", requireAuth, async (req, res) => {
+    try {
+        const result = await syncUserSubscriptionFromStripe(req.user.id);
+        res.json({ success: true, ...result });
+    }
+    catch (err) {
+        res.status(500).json({
+            success: false,
+            message: err?.message || "Failed to sync with Stripe. Please contact Admin.",
+        });
+    }
+});
+app.post("/api/admin/students/:id/sync-stripe", requireAuth, requireRole("admin"), async (req, res) => {
+    try {
+        const result = await syncUserSubscriptionFromStripe(String(req.params.id));
+        res.json({ success: true, ...result });
+    }
+    catch (err) {
+        res.status(500).json({
+            success: false,
+            message: err?.message || "Failed to sync student Stripe subscription.",
+        });
     }
 });
 app.patch("/api/admin/students/:id", requireAuth, requireRole("admin"), async (req, res) => {

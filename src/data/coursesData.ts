@@ -1,648 +1,831 @@
-import { Course } from "../types.js";
+import type { Course } from "../types.js";
 
 export const INITIAL_COURSES: Course[] = [
   {
-    id: "ai-agents-masterclass",
-    slug: "ai-agents-masterclass",
-    title: "Autonomous AI Agents & LLM Systems",
-    tagline: "Build production-grade Multi-Agent workflows with LangChain, LangGraph, and Vector DBs",
-    description: "Learn how to architect, evaluate, and deploy autonomous AI agents. From vector search and RAG retrieval to self-correcting agent graphs and tool execution in production.",
-    category: "ai",
-    categoryLabel: "AI & Machine Learning",
-    level: "Advanced",
-    duration: "18.5 Hours",
-    lessonsCount: 16,
-    studentsCount: 3840,
-    rating: 4.95,
-    reviewsCount: 720,
+    id: "dsa-mastery",
+    slug: "dsa-mastery",
+    title: "Data Structures & Algorithms Mastery",
+    tagline: "Master Big-O, Sliding Window, Trees, Graphs & Dynamic Programming from first principles.",
+    description:
+      "A complete algorithmic engineering curriculum covering asymptotic complexity, linear pointer techniques, hierarchical trees, graph shortest-paths, and bottom-up Dynamic Programming with visual flowcharts and verified coding labs.",
+    category: "fullstack",
+    categoryLabel: "DSA & Algorithms",
+    level: "All Levels",
+    duration: "18 Hours",
+    lessonsCount: 9,
+    studentsCount: 18420,
+    rating: 4.9,
+    reviewsCount: 3120,
     price: 0,
     featured: true,
     bestseller: true,
-    thumbnailUrl: "https://images.unsplash.com/photo-1677442136019-21780ecad995?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #7c3aed 0%, #4338ca 100%)",
+    bannerGradient: "linear-gradient(135deg, #10b981 0%, #0ea5e9 100%)",
+    thumbnailUrl: "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80",
     instructor: {
-      name: "Dr. Aris Vance",
-      role: "Lead AI Researcher",
-      avatar: "AV",
-      company: "Astra Labs",
-    },
-    skills: ["LangGraph", "Vector RAG", "OpenAI / Anthropic APIs", "Agentic Tool Calling", "Evaluation & Tracing"],
-    modules: [
-      {
-        id: "ai-mod-1",
-        title: "Module 1: Foundations of Agentic AI & Reasoning",
-        duration: "4.2 Hours",
-        lessons: [
-          {
-            id: "ai-1-1",
-            title: "Introduction to Agentic Architectures vs Traditional LLM Calls",
-            duration: "24 min",
-            type: "video",
-            videoUrl: "https://www.youtube-nocookie.com/embed/aircAruvnKk",
-            summary: "Understand why standard prompt-completion loops hit bottlenecks and how agent loops solve multi-step reasoning.",
-            notes: `# Agentic AI Architecture
-
-Unlike traditional LLM prompt-response chains, **Autonomous Agents** operate in an iterative execution cycle:
-
-1. **Perception**: Receiving user intent, context, and environmental variables.
-2. **Planning & Reasoning**: Breaking down complex objectives into sequential sub-tasks.
-3. **Tool Dispatching**: Executing external APIs (SQL queries, Web Browsers, Shell commands).
-4. **Reflection & Self-Correction**: Evaluating results against acceptance criteria before returning the final answer.
-
-\`\`\`python
-# Typical Agent Execution Loop
-def run_agent_loop(query, tools):
-    state = initialize_state(query)
-    while not state.is_complete():
-        action = plan_next_action(state)
-        result = tools.execute(action)
-        state.update(result)
-    return state.finalize()
-\`\`\``,
-            codeSnippet: `// Live Agent Execution Simulation in TypeScript
-class AIAgent {
-  constructor(public name: string, public tools: string[]) {}
-
-  async plan(task: string) {
-    console.log(\`[\${this.name}] Analyzing task: "\${task}"\`);
-    return [
-      { step: 1, action: "Search Knowledge Base" },
-      { step: 2, action: "Synthesize Code Snippet" },
-      { step: 3, action: "Run Sandbox Tests" }
-    ];
-  }
-}
-
-const agent = new AIAgent("Astra-Coder", ["vector_search", "code_eval"]);
-agent.plan("Build a RAG pipeline with Pinecone and Claude 3.7").then(console.log);`,
-            quiz: {
-              question: "What differentiates an autonomous agent loop from a standard zero-shot LLM completion?",
-              options: [
-                "Agents use larger context windows only",
-                "Agents iteratively observe results, use tools, and self-correct based on environmental feedback",
-                "Agents do not require any prompt engineering",
-                "Agents can only generate static HTML"
-              ],
-              correctIndex: 1,
-              explanation: "Agents maintain a stateful perception-action loop that can invoke external tools and evaluate intermediate results iteratively."
-            }
-          },
-          {
-            id: "ai-1-2",
-            title: "Advanced Vector RAG & Hybrid Retrieval Pipelines",
-            duration: "32 min",
-            type: "code",
-            videoUrl: "https://www.youtube-nocookie.com/embed/L_Guz73G6ew",
-            summary: "Master dense vector embeddings, sparse BM25 keyword matching, reciprocal rank fusion, and reranking.",
-            notes: `# Hybrid Retrieval & Re-ranking
-
-Standard cosine similarity search often misses exact keyword nuances (part numbers, error codes, IDs).
-
-**Hybrid Search** merges:
-- **Dense Vector Search**: Semantic meaning using OpenAI \`text-embedding-3-large\`
-- **Sparse Lexical Search**: Exact keyword match using BM25
-- **Cross-Encoder Re-ranker**: Scoring top 25 candidates using Cohere ReRank 3.5
-
-\`\`\`typescript
-const topDocuments = await hybridRetriever.search({
-  query: "CVE-2024-3094 buffer overflow exploit",
-  alpha: 0.6, // Weight between dense and sparse
-  topK: 10
-});
-\`\`\``,
-            codeSnippet: `// Hybrid Reranking Logic
-interface Document { id: string; text: string; denseScore: number; sparseScore: number; }
-
-function reciprocalRankFusion(docs: Document[], k = 60): Array<Document & { finalScore: number }> {
-  return docs.map(doc => ({
-    ...doc,
-    finalScore: (1 / (k + doc.denseScore)) + (1 / (k + doc.sparseScore))
-  })).sort((a, b) => b.finalScore - a.finalScore);
-}
-
-const sampleDocs: Document[] = [
-  { id: "1", text: "Vector DB Scaling in Prod", denseScore: 0.94, sparseScore: 0.42 },
-  { id: "2", text: "Embedding Fine-tuning guide", denseScore: 0.88, sparseScore: 0.91 }
-];
-console.log("Reranked Docs:", reciprocalRankFusion(sampleDocs));`,
-            quiz: {
-              question: "Why is Hybrid Search preferred over pure vector cosine search in production RAG systems?",
-              options: [
-                "It eliminates the need for vector databases",
-                "It combines semantic similarity with exact keyword precision and handles edge cases like product SKUs or error codes",
-                "It guarantees zero latency",
-                "It uses less memory"
-              ],
-              correctIndex: 1,
-              explanation: "Hybrid search merges vector embeddings for semantic context with BM25 keyword search for exact terms, delivering superior accuracy."
-            }
-          },
-          {
-            id: "ai-1-3",
-            title: "Building Stateful Multi-Agent Graphs with LangGraph",
-            duration: "45 min",
-            type: "video",
-            videoUrl: "https://www.youtube-nocookie.com/embed/hvAPnpSfSGo",
-            summary: "Construct multi-agent cyclic graphs with human-in-the-loop checkpoints and state persistence.",
-            notes: `# Stateful Multi-Agent Graphs
-
-LangGraph models complex agent architectures as directed cyclic graphs:
-- **Nodes**: Compute steps (Researcher Agent, Reviewer Agent, Coder Agent)
-- **Edges**: Conditional routing based on the state payload
-- **Checkpointers**: Saving conversation memory and enabling time-travel debugging.`,
-            codeSnippet: `// Graph definition prototype
-const graphDefinition = {
-  nodes: ["UserQuery", "ResearchNode", "CodeGenerator", "SecurityReviewer", "FinalOutput"],
-  conditionalEdges: {
-    SecurityReviewer: (state: { passed: boolean }) => state.passed ? "FinalOutput" : "CodeGenerator"
-  }
-};
-console.log("Multi-Agent Graph State machine configured successfully!");`,
-            quiz: {
-              question: "What is the primary advantage of a cyclic graph architecture for agent workflows?",
-              options: [
-                "It ensures code runs only once",
-                "It enables agents to loop back, refine drafts, and retry until validation conditions pass",
-                "It removes all network latency",
-                "It avoids storing state"
-              ],
-              correctIndex: 1,
-              explanation: "Cyclic graphs allow agents to loop back to prior steps for iterative self-correction, debugging, and revision."
-            }
-          }
-        ]
-      },
-      {
-        id: "ai-mod-2",
-        title: "Module 2: Real-time Tool Calling, Sandboxing & Safety",
-        duration: "5.5 Hours",
-        lessons: [
-          {
-            id: "ai-2-1",
-            title: "Dynamic Tool Execution & Structured Output Validation with Zod",
-            duration: "30 min",
-            type: "code",
-            summary: "Learn how to enforce 100% strict JSON schemas and run tools safely inside ephemeral sandboxes.",
-            notes: `# Structured Output & Schema Enforcement
-
-Using Zod schemas guarantees that LLM responses strictly conform to runtime TypeScript contracts without parse errors.`,
-            codeSnippet: `import { z } from "zod";
-
-const FlightBookingSchema = z.object({
-  flightNumber: z.string(),
-  passengers: z.number().min(1).max(9),
-  cabinClass: z.enum(["economy", "premium", "business", "first"]),
-  returnDate: z.string().optional()
-});
-
-console.log("Schema compiled. Ready for strict OpenAI Function Calling!");`
-          }
-        ]
-      }
-    ]
-  },
-  {
-    id: "fullstack-react-nextjs",
-    slug: "fullstack-react-nextjs",
-    title: "Full-Stack Web Architecture: React 19 & Next.js",
-    tagline: "Build ultra-fast, distributed web applications with Server Components, SSR, and Edge DBs",
-    description: "Deep dive into React 19 Actions, Server Components, Streaming SSR, Optimistic UI, and edge-deployed Postgres architectures with Turborepo.",
-    category: "fullstack",
-    categoryLabel: "Full-Stack Engineering",
-    level: "Intermediate",
-    duration: "22 Hours",
-    lessonsCount: 24,
-    studentsCount: 5120,
-    rating: 4.92,
-    reviewsCount: 980,
-    price: 0,
-    featured: true,
-    thumbnailUrl: "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #0284c7 0%, #0369a1 100%)",
-    instructor: {
-      name: "Jordan Bell",
-      role: "Principal Systems Architect",
-      avatar: "JB",
-      company: "Arc Cloud",
-    },
-    skills: ["React 19", "Next.js App Router", "Server Actions", "PostgreSQL", "Tailwind CSS v4", "Optimistic Mutations"],
-    modules: [
-      {
-        id: "fs-mod-1",
-        title: "Module 1: React 19 Foundations & Server Components",
-        duration: "6.0 Hours",
-        lessons: [
-          {
-            id: "fs-1-1",
-            title: "Mental Model: Server Components vs Client Boundaries",
-            duration: "28 min",
-            type: "video",
-            videoUrl: "https://www.youtube-nocookie.com/embed/w7ejDZ8SWv8",
-            summary: "Master zero-bundle-size server components, hydration boundaries, and streaming with Suspense.",
-            notes: `# React Server Components (RSC)
-
-Server Components execute exclusively on the server, generating an efficient virtual DOM stream without shipping JavaScript to the client.
-
-Benefits:
-- 0 KB client bundle size for heavyweight dependencies (marked, shiki, date-fns)
-- Direct backend database & secret access
-- Instant streaming using React \`<Suspense />\` boundaries.`,
-            codeSnippet: `// Server Component example
-export async function CourseDashboard({ studentId }: { studentId: string }) {
-  // Direct DB query on server
-  const courses = await db.query('SELECT * FROM enrollments WHERE user_id = $1', [studentId]);
-  
-  return (
-    <div className="grid grid-cols-3 gap-6">
-      {courses.map(c => <CourseCard key={c.id} course={c} />)}
-    </div>
-  );
-}`,
-            quiz: {
-              question: "What is the primary client-side performance benefit of React Server Components?",
-              options: [
-                "They run on the client's GPU",
-                "They do not add any JavaScript to the client bundle size",
-                "They disable HTML rendering",
-                "They require client-side useEffect hooks"
-              ],
-              correctIndex: 1,
-              explanation: "RSCs execute only on the server, reducing the amount of JavaScript sent to the browser to zero for server-only components."
-            }
-          },
-          {
-            id: "fs-1-2",
-            title: "React 19 useActionState, useOptimistic & Form Actions",
-            duration: "35 min",
-            type: "code",
-            summary: "Implement instantaneous UI updates without loading spinners using useOptimistic.",
-            notes: `# Optimistic UI with React 19
-
-\`useOptimistic\` provides immediate feedback while asynchronous network mutations are pending in the background.`,
-            codeSnippet: `import { useOptimistic, useTransition } from "react";
-
-export function LikeButton({ likes, onLike }: { likes: number; onLike: () => Promise<void> }) {
-  const [isPending, startTransition] = useTransition();
-  const [optimisticLikes, setOptimisticLikes] = useOptimistic(
-    likes,
-    (state, count: number) => state + count
-  );
-
-  return (
-    <button 
-      onClick={() => {
-        startTransition(async () => {
-          setOptimisticLikes(1);
-          await onLike();
-        });
-      }}
-      className="btn"
-    >
-      ❤️ {optimisticLikes} {isPending && "(syncing...)"}
-    </button>
-  );
-}`
-          }
-        ]
-      }
-    ]
-  },
-  {
-    id: "rust-systems",
-    slug: "rust-systems",
-    title: "High-Performance Systems & Zero Trust Security",
-    tagline: "Build memory-safe, ultra-low-latency backend microservices with Rust and Tokio",
-    description: "Master Rust memory model, ownership, lifetimes, asynchronous runtime with Tokio, cryptographic hashing, and Zero-Trust network protocol implementation.",
-    category: "security",
-    categoryLabel: "Cybersecurity & Systems",
-    level: "Advanced",
-    duration: "26 Hours",
-    lessonsCount: 30,
-    studentsCount: 2940,
-    rating: 4.97,
-    reviewsCount: 510,
-    price: 0,
-    thumbnailUrl: "https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #10b981 0%, #047857 100%)",
-    instructor: {
-      name: "Marcus Sterling",
-      role: "Senior Security Engineer",
-      avatar: "MS",
-      company: "ZeroKey",
-    },
-    skills: ["Rust", "Tokio Async", "Zero-Trust Architecture", "Memory Safety", "OAuth2 / mTLS", "Cryptography"],
-    modules: [
-      {
-        id: "rs-mod-1",
-        title: "Module 1: Memory Safety, Ownership & Lifetimes",
-        duration: "5.2 Hours",
-        lessons: [
-          {
-            id: "rs-1-1",
-            title: "The Ownership Model & Borrow Checker Demystified",
-            duration: "30 min",
-            type: "video",
-            summary: "Learn how Rust eliminates data races, use-after-free, and null pointer exceptions at compile time.",
-            notes: `# Rust Ownership Model
-
-1. Each value in Rust has an owner.
-2. There can only be one owner at a time.
-3. When the owner goes out of scope, the value is dropped.
-
-\`\`\`rust
-fn main() {
-    let s1 = String::from("Astra Security");
-    let s2 = s1; // s1 moved to s2 (shallow copy of pointer)
-    // println!("{}", s1); // Compile Error! Prevents double-free bugs
-    println!("{}", s2);
-}
-\`\`\``,
-            codeSnippet: `// Rust Concurrent Pipeline Simulation
-fn process_security_event(event_id: &str, risk_score: f32) -> String {
-    if risk_score > 0.85 {
-        format!("[ALERT] Critical incident detected: {}", event_id)
-    } else {
-        format!("[OK] Event {} verified and cleared", event_id)
-    }
-}
-
-println!("{}", process_security_event("EVT-9042", 0.94));`
-          }
-        ]
-      }
-    ]
-  },
-  {
-    id: "cloud-devops-k8s",
-    slug: "cloud-devops-k8s",
-    title: "Cloud Infrastructure & GitOps with Kubernetes & Terraform",
-    tagline: "Design multi-region scalable cloud platforms with automated CI/CD pipelines",
-    description: "From Docker containers to production Kubernetes clusters, Infrastructure as Code with Terraform, Prometheus observability, and automated GitOps with ArgoCD.",
-    category: "devops",
-    categoryLabel: "DevOps & Cloud",
-    level: "Intermediate",
-    duration: "20 Hours",
-    lessonsCount: 22,
-    studentsCount: 3180,
-    rating: 4.89,
-    reviewsCount: 440,
-    price: 0,
-    thumbnailUrl: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)",
-    instructor: {
-      name: "Elena Rostova",
-      role: "Head of Infrastructure",
-      avatar: "ER",
-      company: "CloudScale",
-    },
-    skills: ["Kubernetes", "Docker", "Terraform", "ArgoCD GitOps", "Prometheus & Grafana", "AWS / GCP"],
-    modules: [
-      {
-        id: "k8s-mod-1",
-        title: "Module 1: Declarative Infrastructure with Terraform",
-        duration: "4.8 Hours",
-        lessons: [
-          {
-            id: "k8s-1-1",
-            title: "Architecting VPCs, EKS Clusters, and IAM Roles as Code",
-            duration: "34 min",
-            type: "video",
-            summary: "Provision repeatable cloud environments across AWS and GCP with zero manual console configuration.",
-            notes: `# Infrastructure as Code (IaC)
-
-Declarative IaC allows entire cloud architectures to be version controlled, peer-reviewed, and rolled back via Git pull requests.`,
-            codeSnippet: `// Terraform HCL Representation
-resource "aws_eks_cluster" "primary" {
-  name     = "astra-production-cluster"
-  role_arn = aws_iam_role.cluster.arn
-  version  = "1.30"
-
-  vpc_config {
-    subnet_ids = aws_subnet.private[*].id
-  }
-}`
-          }
-        ]
-      }
-    ]
-  },
-  {
-    id: "python-foundations-ai",
-    slug: "python-foundations-ai",
-    title: "Python 3.12 Core & Data Structures for AI Engineers",
-    tagline: "Master clean Python, asynchronous I/O, generators, and core algorithms from scratch",
-    description: "Start your engineering journey with Python 3.12, type hinting, object-oriented patterns, async coroutines, and foundational algorithms needed for AI pipelines.",
-    category: "ai",
-    categoryLabel: "AI & Machine Learning",
-    level: "Beginner",
-    duration: "14 Hours",
-    lessonsCount: 18,
-    studentsCount: 6420,
-    rating: 4.88,
-    reviewsCount: 1120,
-    price: 0, // Free course
-    featured: true,
-    thumbnailUrl: "https://images.unsplash.com/photo-1515879218367-8466d910aaa4?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #06b6d4 0%, #0284c7 100%)",
-    instructor: {
-      name: "Sophia Zhang",
-      role: "AI Curriculum Lead",
-      avatar: "SZ",
+      name: "Dr. Sarah Chen",
+      role: "Principal Algorithms Architect",
+      avatar: "SC",
       company: "Astra Academy",
     },
-    skills: ["Python 3.12", "Type Hinting", "AsyncIO", "Data Structures", "NumPy Basics"],
+    skills: ["Big-O Complexity", "Sliding Window", "Binary Trees", "Graphs & BFS/DFS", "Dynamic Programming"],
     modules: [
       {
-        id: "py-mod-1",
-        title: "Module 1: Modern Python 3.12 & Type System",
-        duration: "3.5 Hours",
-        lessons: [
-          {
-            id: "py-1-1",
-            title: "Type Annotations, Generics & Structural Pattern Matching",
-            duration: "25 min",
-            type: "video",
-            summary: "Write robust Python using static type checkers and match statements.",
-            notes: "# Python 3.12 Type Annotations\nLearn to write robust Python with Pydantic and type hints.",
-            codeSnippet: "def process_batch[T](items: list[T]) -> list[T]:\n    return items"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    id: "frontend-typescript-css",
-    slug: "frontend-typescript-css",
-    title: "Design Systems & High-Velocity UI with Modern TypeScript",
-    tagline: "Build accessible, fluid component libraries with Tailwind CSS v4 and Framer Motion",
-    description: "Master modern frontend engineering: accessible compound components, design tokens, micro-animations, theme managers, and zero-runtime CSS.",
-    category: "fullstack",
-    categoryLabel: "Full-Stack Engineering",
-    level: "Beginner",
-    duration: "16 Hours",
-    lessonsCount: 20,
-    studentsCount: 4210,
-    rating: 4.86,
-    reviewsCount: 650,
-    price: 0,
-    bestseller: true,
-    thumbnailUrl: "https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%)",
-    instructor: {
-      name: "Liam O'Connor",
-      role: "Design Technologist",
-      avatar: "LO",
-      company: "PixelCraft",
-    },
-    skills: ["TypeScript", "Tailwind CSS v4", "Component Design", "Accessibility (a11y)", "Design Systems"],
-    modules: [
-      {
-        id: "ui-mod-1",
-        title: "Module 1: Design Tokens & Fluid CSS",
-        duration: "4 Hours",
-        lessons: [
-          {
-            id: "ui-1-1",
-            title: "Atomic Tokens & CSS Variables Architecture",
-            duration: "30 min",
-            type: "video",
-            summary: "Structure CSS custom properties for instant dark/light theme shifts.",
-            notes: "# Modern Design Tokens\nImplement dynamic tokens for seamless light and dark mode switches.",
-            codeSnippet: ":root { --brand-hue: 260; --accent: hsl(var(--brand-hue) 90% 60%); }"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    id: "distributed-go-kafka",
-    slug: "distributed-go-kafka",
-    title: "Distributed Event-Driven Architecture with Go & Apache Kafka",
-    tagline: "Design resilient, million-event-per-second streaming data pipelines and microservices",
-    description: "Architect mission-critical distributed systems. Learn event sourcing, CQRS patterns, partition balancing, dead-letter queues, and high-concurrency Go worker pools.",
-    category: "fullstack",
-    categoryLabel: "Full-Stack & Systems",
-    level: "Advanced",
-    duration: "32 Hours",
-    lessonsCount: 36,
-    studentsCount: 2150,
-    rating: 4.96,
-    reviewsCount: 390,
-    price: 0,
-    featured: true,
-    thumbnailUrl: "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #6366f1 0%, #4338ca 100%)",
-    instructor: {
-      name: "Kaito Takahashi",
-      role: "Staff Infrastructure Architect",
-      avatar: "KT",
-      company: "HyperScale",
-    },
-    skills: ["Go (Golang)", "Apache Kafka", "Event Sourcing", "CQRS", "Distributed Consensus", "gRPC"],
-    modules: [
-      {
-        id: "go-mod-1",
-        title: "Module 1: Kafka Partitioning & Go Consumer Groups",
+        id: "dsa-mod-1",
+        title: "Module 1: Asymptotic Complexity & Linear Patterns",
         duration: "6 Hours",
         lessons: [
           {
-            id: "go-1-1",
-            title: "Zero-Data-Loss Consumer Group Rebalancing",
-            duration: "35 min",
-            type: "video",
-            summary: "Handle graceful partition rebalances and committed offsets in Go.",
-            notes: "# Kafka Consumer Groups in Go\nMaintain exact-once and at-least-once message processing semantics.",
-            codeSnippet: "package main\nimport \"github.com/segmentio/kafka-go\"\n// Consumer implementation"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    id: "web3-solidity-security",
-    slug: "web3-solidity-security",
-    title: "Smart Contract Security & Applied Cryptography in Solidity",
-    tagline: "Audit EVM smart contracts, prevent reentrancy, and construct cryptographic zero-knowledge proofs",
-    description: "Deep dive into EVM bytecode, gas optimization, reentrancy attacks, flash loan defense, multi-signature vaults, and zero-knowledge SNARK verifiers.",
-    category: "security",
-    categoryLabel: "Cybersecurity & Web3",
-    level: "Intermediate",
-    duration: "19 Hours",
-    lessonsCount: 22,
-    studentsCount: 1890,
-    rating: 4.81,
-    reviewsCount: 280,
-    price: 0,
-    thumbnailUrl: "https://images.unsplash.com/photo-1639762681485-074b7f938ba0?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #14b8a6 0%, #0f766e 100%)",
-    instructor: {
-      name: "Dr. Maya Patel",
-      role: "Protocol Security Auditor",
-      avatar: "MP",
-      company: "ShieldSec",
-    },
-    skills: ["Solidity", "Smart Contract Auditing", "EVM Bytecode", "Gas Optimization", "Zero-Knowledge Proofs"],
-    modules: [
+            id: "dsa-1-1",
+            title: "Time & Space Complexity: Big-O, Theta & Amortized Analysis",
+            duration: "25 min",
+            type: "reading",
+            summary: "Understand how algorithms scale as input size N grows to millions of elements.",
+            notes: "Big-O bounds the worst-case growth rate of an algorithm relative to input size N.",
+            blocks: [
+              {
+                id: "dsa-b-1",
+                type: "rich_text",
+                title: "Why Asymptotic Analysis Matters in Production",
+                cardStyle: "bordered",
+                textAlign: "left",
+                textLayout: "split_left",
+                sidePanelTitle: "Common Growth Rates",
+                sidePanelBody: "O(1) Constant\nO(log N) Binary Search\nO(N) Linear Scan\nO(N log N) Merge Sort\nO(N^2) Nested Loops",
+                content:
+                  "When an input grows from 1,000 to 1,000,000 items, an O(N^2) algorithm performs 10^12 operations (minutes or timeouts), whereas an O(N log N) algorithm performs ~2 x 10^7 operations (milliseconds).\nAlways drop constant factors and lower-order terms when comparing growth classes, and measure auxiliary memory separately from input storage.",
+                inlineDownloads: [
+                  {
+                    id: "dl-dsa-bigo",
+                    label: "Big-O Complexity Reference Sheet",
+                    url: "https://example.com/big-o-reference.pdf",
+                    size: "1.1 MB",
+                    format: "pdf",
+                    position: "bottom",
+                  },
+                ],
+              },
+              {
+                id: "dsa-b-2",
+                type: "image",
+                imageUrl: "https://images.unsplash.com/photo-1515879218367-8466d910aaa4?auto=format&fit=crop&w=1200&q=80",
+                imageCaption: "Figure 1.1: Analyzing loop bounds and memory allocation in code",
+                imageWidthPct: 85,
+                imageMaxHeightPx: 320,
+                imageAlign: "center",
+                imageFit: "cover",
+                imageRounded: "2xl",
+              },
+              {
+                id: "dsa-b-3",
+                type: "quiz",
+                quizQuestion: "What is the time complexity of halving the search space on every step of Binary Search?",
+                quizOptions: ["O(1)", "O(log N)", "O(N)", "O(N log N)"],
+                quizCorrectIndex: 1,
+                quizExplanation: "Each comparison eliminates half of the remaining elements, taking at most log2(N) steps.",
+                quizPoints: 20,
+              },
+            ],
+          },
+          {
+            id: "dsa-1-2",
+            title: "Sliding Window & Two-Pointer Subarray Optimization",
+            duration: "32 min",
+            type: "code",
+            summary: "Eliminate redundant O(N^2) subarray scans using a monotonic left/right window.",
+            notes: "Maintain a running invariant while expanding right and shrinking left.",
+            codeSnippet: `function maxSubarraySum(nums, k) {\n  let windowSum = 0, maxSum = -Infinity;\n  for (let i = 0; i < nums.length; i++) {\n    windowSum += nums[i];\n    if (i >= k - 1) {\n      maxSum = Math.max(maxSum, windowSum);\n      windowSum -= nums[i - (k - 1)];\n    }\n  }\n  return maxSum;\n}\nconsole.log(maxSubarraySum([2, 1, 5, 1, 3, 2], 3));`,
+            expectedOutput: "9",
+            blocks: [
+              {
+                id: "dsa-b-4",
+                type: "diagram",
+                title: "Sliding Window Execution Flowchart",
+                diagramMode: "visual",
+                flowchartNodes: [
+                  { id: "n1", label: "left = 0, sum = 0", shape: "start", x: 25, y: 145, color: "emerald" },
+                  { id: "n2", label: "Add nums[right]", shape: "process", x: 205, y: 145, color: "blue" },
+                  { id: "n3", label: "Window > K?", shape: "decision", x: 385, y: 145, color: "amber" },
+                  { id: "n4", label: "Subtract nums[left++]", shape: "process", x: 550, y: 245, color: "rose" },
+                ],
+                flowchartEdges: [
+                  { id: "e1", from: "n1", to: "n2" },
+                  { id: "e2", from: "n2", to: "n3" },
+                  { id: "e3", from: "n3", to: "n4", label: "Yes" },
+                ],
+              },
+              {
+                id: "dsa-b-5",
+                type: "code",
+                title: "Fixed-Size Sliding Window in O(N)",
+                codeLanguage: "javascript",
+                codeSnippet: `function maxSubarraySum(nums, k) {\n  let windowSum = 0, maxSum = -Infinity;\n  for (let i = 0; i < nums.length; i++) {\n    windowSum += nums[i];\n    if (i >= k - 1) {\n      maxSum = Math.max(maxSum, windowSum);\n      windowSum -= nums[i - (k - 1)];\n    }\n  }\n  return maxSum;\n}\nconsole.log(maxSubarraySum([2, 1, 5, 1, 3, 2], 3));`,
+                codeOutput: "9",
+              },
+            ],
+          },
+          {
+            id: "dsa-1-3",
+            title: "Monotonic Stacks & Next Greater Element",
+            duration: "28 min",
+            type: "reading",
+            summary: "Solve histogram area, daily temperatures, and span problems in linear time.",
+            notes: "A monotonic stack maintains elements in strictly increasing or decreasing order.",
+            blocks: [
+              {
+                id: "dsa-b-6",
+                type: "callout",
+                title: "Amortized O(N) Guarantee",
+                calloutTone: "tip",
+                calloutMessage: "Even though a while-loop runs inside a for-loop, each element is pushed once and popped at most once—guaranteeing O(N) total time.",
+              },
+            ],
+          },
+        ],
+      },
       {
-        id: "sec-mod-1",
-        title: "Module 1: Reentrancy & Access Control Vulnerabilities",
-        duration: "4.5 Hours",
+        id: "dsa-mod-2",
+        title: "Module 2: Trees, Heaps & Graph Algorithms",
+        duration: "6 Hours",
         lessons: [
           {
-            id: "sec-1-1",
-            title: "Checks-Effects-Interactions Pattern & ReentrancyGuard",
-            duration: "28 min",
-            type: "video",
-            summary: "Eliminate reentrancy exploits using reentrancy guards and state ordering.",
-            notes: "# Smart Contract Defense\nAlways update state variables before triggering external calls.",
-            codeSnippet: "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\ncontract Vault { ... }"
-          }
-        ]
-      }
-    ]
+            id: "dsa-2-1",
+            title: "Binary Search Trees, Balanced AVL & Tree Traversals",
+            duration: "30 min",
+            type: "reading",
+            summary: "Preorder, Inorder, Postorder DFS and Level-Order BFS traversals.",
+            notes: "Inorder traversal of a BST visits keys in sorted ascending order.",
+            blocks: [
+              {
+                id: "dsa-b-7",
+                type: "rich_text",
+                title: "DFS vs BFS on Hierarchical Trees",
+                textLayout: "two_column",
+                content:
+                  "Depth-First Search (DFS) uses recursion or an explicit stack to explore a branch completely before backtracking. Inorder traversal on a Binary Search Tree yields sorted values.\nBreadth-First Search (BFS) uses a FIFO queue to visit nodes level by level, making it ideal for finding minimum depth or serializing trees.",
+              },
+              {
+                id: "dsa-b-8",
+                type: "quiz",
+                quizQuestion: "Which traversal produces sorted ascending output on a valid Binary Search Tree?",
+                quizOptions: ["Preorder", "Inorder", "Postorder", "Level-order"],
+                quizCorrectIndex: 1,
+                quizExplanation: "Inorder visits Left subtree -> Root -> Right subtree, matching BST ordering.",
+                quizPoints: 25,
+              },
+            ],
+          },
+          {
+            id: "dsa-2-2",
+            title: "Graph Representations, BFS Shortest Path & Topological Sort",
+            duration: "35 min",
+            type: "code",
+            summary: "Model networks with adjacency lists and compute shortest unweighted paths.",
+            notes: "Use Kahn's algorithm (indegree queue) for DAG dependency resolution.",
+            blocks: [
+              {
+                id: "dsa-b-9",
+                type: "diagram",
+                title: "BFS Shortest Path Flow",
+                diagramMode: "visual",
+                flowchartNodes: [
+                  { id: "g1", label: "Push Start to Queue", shape: "start", x: 30, y: 145, color: "emerald" },
+                  { id: "g2", label: "Pop Current Node", shape: "process", x: 220, y: 145, color: "blue" },
+                  { id: "g3", label: "Target Reached?", shape: "decision", x: 405, y: 145, color: "amber" },
+                  { id: "g4", label: "Enqueue Unvisited", shape: "io", x: 550, y: 245, color: "indigo" },
+                ],
+                flowchartEdges: [
+                  { id: "ge1", from: "g1", to: "g2" },
+                  { id: "ge2", from: "g2", to: "g3" },
+                  { id: "ge3", from: "g3", to: "g4", label: "No" },
+                ],
+              },
+            ],
+          },
+          {
+            id: "dsa-2-3",
+            title: "Priority Queues, Binary Heaps & Dijkstra's Algorithm",
+            duration: "30 min",
+            type: "reading",
+            summary: "Find shortest weighted paths in non-negative graphs in O((V+E) log V).",
+            notes: "A min-heap always extracts the closest unsettled vertex in O(log V).",
+            blocks: [
+              {
+                id: "dsa-b-10",
+                type: "checklist",
+                title: "Graph Mastery Checklist",
+                checklistItems: [
+                  { id: "c1", text: "Represent sparse graphs using Adjacency Lists instead of O(V^2) matrices" },
+                  { id: "c2", text: "Track visited set before pushing to BFS queue to avoid duplicates" },
+                  { id: "c3", text: "Use Min-Heap for Dijkstra weighted shortest path" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "dsa-mod-3",
+        title: "Module 3: Dynamic Programming & Backtracking",
+        duration: "6 Hours",
+        lessons: [
+          {
+            id: "dsa-3-1",
+            title: "From Recursion to Memoization & Tabulation",
+            duration: "35 min",
+            type: "reading",
+            summary: "Identify overlapping subproblems and optimal substructure.",
+            notes: "Define state, recurrence relation, base cases, and iteration order.",
+            blocks: [
+              {
+                id: "dsa-b-11",
+                type: "rich_text",
+                title: "The 4-Step Dynamic Programming Framework",
+                cardStyle: "accent",
+                content:
+                  "1. Define what dp[i] represents in plain English.\n2. Write the recurrence transition from smaller subproblems.\n3. Initialize base cases (e.g., dp[0] = 1).\n4. Optimize space from O(N) array to O(1) variables when only the previous 1-2 states are needed.",
+              },
+            ],
+          },
+          {
+            id: "dsa-3-2",
+            title: "0/1 Knapsack, Coin Change & Longest Common Subsequence",
+            duration: "38 min",
+            type: "code",
+            summary: "Master 2D state tables and space-compressed 1D transitions.",
+            notes: "Iterate capacity backwards in 1D 0/1 Knapsack to avoid reusing the same item.",
+            blocks: [
+              {
+                id: "dsa-b-12",
+                type: "code",
+                title: "Coin Change Bottom-Up DP",
+                codeLanguage: "python",
+                codeSnippet: `def coin_change(coins, amount):\n    dp = [float('inf')] * (amount + 1)\n    dp[0] = 0\n    for a in range(1, amount + 1):\n        for c in coins:\n            if a - c >= 0:\n                dp[a] = min(dp[a], 1 + dp[a - c])\n    return dp[amount] if dp[amount] != float('inf') else -1\n\nprint(coin_change([1, 2, 5], 11))`,
+                codeOutput: "3",
+              },
+            ],
+          },
+          {
+            id: "dsa-3-3",
+            title: "DSA Final Capstone Assessment & Certificate",
+            duration: "25 min",
+            type: "quiz",
+            summary: "Verify your mastery of complexity, trees, graphs, and DP to unlock your certificate.",
+            notes: "Complete this final check to reach 100% and claim your verified DSA Mastery certificate.",
+            blocks: [
+              {
+                id: "dsa-b-13",
+                type: "quiz",
+                quizQuestion: "Why do we iterate capacity in reverse when compressing 0/1 Knapsack from 2D to 1D?",
+                quizOptions: [
+                  "To sort weights in descending order",
+                  "To ensure each item is used at most once instead of unbounded times",
+                  "To reduce time complexity from O(NW) to O(N)",
+                  "To avoid integer overflow",
+                ],
+                quizCorrectIndex: 1,
+                quizExplanation: "Reverse iteration reads dp[w - weight] from the previous row before it gets overwritten in the current row.",
+                quizPoints: 50,
+              },
+            ],
+          },
+        ],
+      },
+    ],
   },
   {
-    id: "sre-ebpf-observability",
-    slug: "sre-ebpf-observability",
-    title: "Kernel-Level Observability & SRE with eBPF and Prometheus",
-    tagline: "Inspect Linux kernel network packets, trace system calls, and debug latency at line rate",
-    description: "Master modern SRE and Linux kernel instrumentation using eBPF programs, Cilium service mesh, OpenTelemetry distributed tracing, and Prometheus alerting.",
+    id: "system-design-distributed",
+    slug: "system-design-distributed",
+    title: "System Designing & Distributed Architecture",
+    tagline: "Architect scalable systems with Load Balancers, Redis Caching, Sharding & Kafka.",
+    description:
+      "Learn how production systems scale to millions of concurrent users. Covers DNS, CDNs, L4/L7 load balancing, CAP theorem, consistent hashing, database sharding, replication, and event-driven architectures.",
     category: "devops",
-    categoryLabel: "DevOps & Cloud",
-    level: "Advanced",
-    duration: "25 Hours",
-    lessonsCount: 28,
-    studentsCount: 1740,
-    rating: 4.93,
-    reviewsCount: 310,
-    price: 0,
-    thumbnailUrl: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=800&q=80",
-    bannerGradient: "linear-gradient(135deg, #f97316 0%, #c2410c 100%)",
+    categoryLabel: "System Design",
+    level: "Intermediate",
+    duration: "15 Hours",
+    lessonsCount: 9,
+    studentsCount: 15200,
+    rating: 4.9,
+    reviewsCount: 2450,
+    price: 29,
+    featured: true,
+    bestseller: true,
+    bannerGradient: "linear-gradient(135deg, #2563eb 0%, #6366f1 100%)",
+    thumbnailUrl: "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=1200&q=80",
     instructor: {
-      name: "Marcus Brody",
-      role: "Principal Reliability Engineer",
-      avatar: "MB",
-      company: "KernelOps",
+      name: "Alex Rivera",
+      role: "Staff Infrastructure Architect",
+      avatar: "AR",
+      company: "Astra Cloud",
     },
-    skills: ["eBPF", "Linux Kernel", "Prometheus", "OpenTelemetry", "Cilium", "Distributed Tracing"],
+    skills: ["Load Balancing", "Redis Caching", "Consistent Hashing", "Database Sharding", "Kafka Event Streams"],
     modules: [
       {
-        id: "ebpf-mod-1",
-        title: "Module 1: eBPF Architecture & XDP Packet Filters",
+        id: "sys-mod-1",
+        title: "Module 1: Edge Networking, Load Balancing & Caching",
         duration: "5 Hours",
         lessons: [
           {
-            id: "ebpf-1-1",
-            title: "Writing In-Kernel XDP Filters for DDoS Mitigation",
+            id: "sys-1-1",
+            title: "Request Lifecycle: DNS, Anycast CDN & L4/L7 Load Balancers",
+            duration: "28 min",
+            type: "reading",
+            summary: "Trace every millisecond from browser URL entry to upstream microservice.",
+            notes: "L4 balances TCP packets fast; L7 terminates TLS and routes by HTTP path/headers.",
+            blocks: [
+              {
+                id: "sys-b-1",
+                type: "rich_text",
+                title: "Layer 4 vs Layer 7 Load Balancing",
+                cardStyle: "bordered",
+                textLayout: "split_left",
+                sidePanelTitle: "Rule of Thumb",
+                sidePanelBody: "Use L4 (NLB) for raw TCP/gRPC throughput.\nUse L7 (ALB/Envoy) for canary routing, rate limiting, and JWT checks.",
+                content:
+                  "A Layer 4 load balancer inspects only IP addresses and TCP/UDP ports, forwarding packets without decrypting payloads.\nA Layer 7 load balancer terminates TLS, reads HTTP headers/paths, and routes `/api/auth` separately from `/api/billing`.",
+                inlineDownloads: [
+                  {
+                    id: "dl-sys-1",
+                    label: "System Design Cheat Sheet",
+                    url: "https://example.com/system-design-sheet.pdf",
+                    size: "2.3 MB",
+                    format: "pdf",
+                    position: "middle",
+                  },
+                ],
+              },
+              {
+                id: "sys-b-2",
+                type: "diagram",
+                title: "Edge to Origin Request Architecture",
+                diagramMode: "visual",
+                flowchartNodes: [
+                  { id: "s1", label: "Browser Client", shape: "start", x: 25, y: 150, color: "emerald" },
+                  { id: "s2", label: "CDN Edge PoP", shape: "io", x: 205, y: 150, color: "blue" },
+                  { id: "s3", label: "L7 API Gateway", shape: "process", x: 385, y: 150, color: "indigo" },
+                  { id: "s4", label: "Service Cluster", shape: "database", x: 550, y: 150, color: "amber" },
+                ],
+                flowchartEdges: [
+                  { id: "se1", from: "s1", to: "s2", label: "DNS" },
+                  { id: "se2", from: "s2", to: "s3", label: "Miss" },
+                  { id: "se3", from: "s3", to: "s4", label: "gRPC" },
+                ],
+              },
+            ],
+          },
+          {
+            id: "sys-1-2",
+            title: "Caching Strategies: Cache-Aside, Write-Through & Eviction",
+            duration: "30 min",
+            type: "reading",
+            summary: "Prevent thundering herds, stale reads, and cache stampedes with Redis.",
+            notes: "Cache-aside is the most resilient pattern for read-heavy workloads.",
+            blocks: [
+              {
+                id: "sys-b-3",
+                type: "image",
+                imageUrl: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80",
+                imageCaption: "Figure 1.2: Global distributed edge nodes & cache replication",
+                imageWidthPct: 90,
+                imageMaxHeightPx: 300,
+                imageAlign: "center",
+                imageFit: "cover",
+                imageRounded: "2xl",
+              },
+              {
+                id: "sys-b-4",
+                type: "quiz",
+                quizQuestion: "Which caching pattern updates the cache and database synchronously in the same write path?",
+                quizOptions: ["Cache-Aside", "Write-Through", "Write-Back", "Read-Through"],
+                quizCorrectIndex: 1,
+                quizExplanation: "Write-Through writes to the cache and immediately persists to the backing database before returning.",
+                quizPoints: 25,
+              },
+            ],
+          },
+          {
+            id: "sys-1-3",
+            title: "Rate Limiting: Token Bucket & Sliding Window Log",
+            duration: "26 min",
+            type: "code",
+            summary: "Protect APIs against bursts and DDoS using distributed Redis rate limiters.",
+            notes: "Token Bucket allows controlled bursts while enforcing a steady average rate.",
+            blocks: [
+              {
+                id: "sys-b-5",
+                type: "callout",
+                title: "Atomic Redis Lua Scripts",
+                calloutTone: "warning",
+                calloutMessage: "Never read-modify-write rate limit counters across separate network round-trips; use an atomic Redis Lua script or INCR + EXPIRE.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "sys-mod-2",
+        title: "Module 2: Databases, Sharding & Consistent Hashing",
+        duration: "5 Hours",
+        lessons: [
+          {
+            id: "sys-2-1",
+            title: "CAP Theorem, PACELC & Replication Topologies",
+            duration: "30 min",
+            type: "reading",
+            summary: "Balance Consistency, Availability, and Partition Tolerance in real clusters.",
+            notes: "Network partitions are inevitable; systems choose between CP (reject writes) and AP (serve potentially stale data).",
+            blocks: [
+              {
+                id: "sys-b-6",
+                type: "rich_text",
+                title: "Leader-Follower vs Multi-Leader Replication",
+                content:
+                  "Single-leader replication guarantees strong read-after-write consistency when reading from the primary, while read replicas scale read throughput.\nMulti-leader setups reduce write latency across continents but require conflict resolution strategies such as Last-Write-Wins or CRDTs.",
+              },
+            ],
+          },
+          {
+            id: "sys-2-2",
+            title: "Consistent Hashing & Virtual Nodes for Horizontal Sharding",
+            duration: "34 min",
+            type: "reading",
+            summary: "Minimize key remapping when adding or removing storage shards.",
+            notes: "Virtual nodes prevent hot-spotting by spreading each physical server around the hash ring.",
+            blocks: [
+              {
+                id: "sys-b-7",
+                type: "diagram",
+                title: "Consistent Hashing Ring Lookup",
+                diagramMode: "visual",
+                flowchartNodes: [
+                  { id: "h1", label: "Hash(Key) -> Ring", shape: "start", x: 35, y: 150, color: "emerald" },
+                  { id: "h2", label: "Walk Clockwise", shape: "process", x: 240, y: 150, color: "blue" },
+                  { id: "h3", label: "First Virtual Node", shape: "database", x: 450, y: 150, color: "indigo" },
+                ],
+                flowchartEdges: [
+                  { id: "he1", from: "h1", to: "h2" },
+                  { id: "he2", from: "h2", to: "h3", label: "O(log M)" },
+                ],
+              },
+            ],
+          },
+          {
+            id: "sys-2-3",
+            title: "Indexing Internals: B-Trees vs LSM-Trees",
+            duration: "28 min",
+            type: "reading",
+            summary: "Choose between read-optimized B-Trees (Postgres) and write-optimized LSM-Trees (Cassandra/RocksDB).",
+            notes: "LSM-Trees buffer writes in MemTable + WAL for sequential disk I/O.",
+            blocks: [
+              {
+                id: "sys-b-8",
+                type: "quiz",
+                quizQuestion: "Why do LSM-Tree storage engines achieve higher write throughput than B-Trees?",
+                quizOptions: [
+                  "They skip writing to disk entirely",
+                  "They convert random writes into sequential append-only MemTable/SSTable flushes",
+                  "They do not support indexes",
+                  "They store everything in CPU L1 cache",
+                ],
+                quizCorrectIndex: 1,
+                quizExplanation: "Sequential appends avoid random page-split I/O on disk.",
+                quizPoints: 25,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "sys-mod-3",
+        title: "Module 3: Event-Driven Architecture & Case Studies",
+        duration: "5 Hours",
+        lessons: [
+          {
+            id: "sys-3-1",
+            title: "Message Queues, Apache Kafka & Exactly-Once Semantics",
             duration: "32 min",
-            type: "video",
-            summary: "Drop malicious network packets at the network driver layer before kernel allocation.",
-            notes: "# In-Kernel eBPF Filtering\neBPF runs verified sandboxed bytecode inside the Linux kernel.",
-            codeSnippet: "SEC(\"xdp\") int xdp_filter(struct xdp_md *ctx) { return XDP_PASS; }"
-          }
-        ]
-      }
-    ]
-  }
+            type: "reading",
+            summary: "Decouple microservices with partitioned append-only logs and consumer groups.",
+            notes: "Idempotent consumers + outbox pattern prevent duplicate side effects.",
+            blocks: [
+              {
+                id: "sys-b-9",
+                type: "rich_text",
+                title: "Transactional Outbox Pattern",
+                cardStyle: "accent",
+                content:
+                  "Never update Postgres and publish to Kafka in two separate non-atomic calls.\nInstead, write the domain row and an `outbox_events` row inside the same ACID database transaction, then let a relay publish reliably.",
+              },
+            ],
+          },
+          {
+            id: "sys-3-2",
+            title: "Case Study: Designing a Real-Time Notification & Chat System",
+            duration: "36 min",
+            type: "reading",
+            summary: "WebSocket gateway fan-out, presence heartbeats, and offline push delivery.",
+            notes: "Stateful WebSocket servers register user->server mappings in Redis.",
+            blocks: [
+              {
+                id: "sys-b-10",
+                type: "checklist",
+                title: "System Design Interview Checklist",
+                checklistItems: [
+                  { id: "sc1", text: "Clarify functional requirements & DAU / QPS / storage estimates" },
+                  { id: "sc2", text: "Sketch high-level API + data flow diagram first" },
+                  { id: "sc3", text: "Deep-dive bottlenecks: caching, sharding, queues, failover" },
+                ],
+              },
+            ],
+          },
+          {
+            id: "sys-3-3",
+            title: "System Design Final Architecture Review",
+            duration: "25 min",
+            type: "quiz",
+            summary: "Pass the final distributed systems check to earn your System Design certificate.",
+            notes: "Complete this assessment to unlock 100% completion.",
+            blocks: [
+              {
+                id: "sys-b-11",
+                type: "quiz",
+                quizQuestion: "In Kafka, what guarantees ordering of events for a specific userId?",
+                quizOptions: [
+                  "Using a single global consumer thread across all topics",
+                  "Partitioning messages by userId so all events for that user land in the same partition",
+                  "Disabling replication factor",
+                  "Using UDP instead of TCP",
+                ],
+                quizCorrectIndex: 1,
+                quizExplanation: "Kafka guarantees strict FIFO ordering within a single partition.",
+                quizPoints: 50,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "ai-agents-llm-systems",
+    slug: "ai-agents-llm-systems",
+    title: "AI Engineering, RAG & Autonomous LLM Systems",
+    tagline: "Master Transformers, Vector Embeddings, Hybrid RAG, Tool Calling & Multi-Agent Graphs.",
+    description:
+      "Build production-grade AI applications from tokenizers and attention math to hybrid BM25+vector retrieval, structured JSON tool calling, eval harnesses, and safe autonomous agent loops.",
+    category: "ai",
+    categoryLabel: "AI & LLM Systems",
+    level: "Intermediate",
+    duration: "16 Hours",
+    lessonsCount: 9,
+    studentsCount: 21400,
+    rating: 4.9,
+    reviewsCount: 3890,
+    price: 39,
+    featured: true,
+    bestseller: true,
+    bannerGradient: "linear-gradient(135deg, #7c3aed 0%, #2563eb 100%)",
+    thumbnailUrl: "https://images.unsplash.com/photo-1677442136019-21780ecad995?auto=format&fit=crop&w=1200&q=80",
+    instructor: {
+      name: "Dr. Elena Vance",
+      role: "Lead AI Systems Researcher",
+      avatar: "EV",
+      company: "Astra AI Lab",
+    },
+    skills: ["Transformers", "Hybrid RAG", "Vector Databases", "Function Calling", "LLM Evals"],
+    modules: [
+      {
+        id: "ai-mod-1",
+        title: "Module 1: LLM Foundations, Tokenization & Context Windows",
+        duration: "5 Hours",
+        lessons: [
+          {
+            id: "ai-1-1",
+            title: "How Transformers Predict Tokens: Self-Attention & KV Cache",
+            duration: "30 min",
+            type: "reading",
+            summary: "Understand embeddings, scaled dot-product attention, and why KV caching speeds up inference.",
+            notes: "Autoregressive decoding generates one token per forward pass; KV cache avoids recomputing past keys/values.",
+            blocks: [
+              {
+                id: "ai-b-1",
+                type: "rich_text",
+                title: "Inside the Transformer Forward Pass",
+                cardStyle: "bordered",
+                content:
+                  "Text is first split into subword tokens (BPE) and mapped to dense embedding vectors. Multi-head self-attention computes Query-Key similarity across tokens so the model resolves pronouns, code references, and long-range dependencies.\nDuring generation, caching Key and Value tensors reduces per-token decoding from O(N^2) to O(N).",
+                inlineDownloads: [
+                  {
+                    id: "dl-ai-1",
+                    label: "LLM Architecture & Prompting Guide",
+                    url: "https://example.com/llm-guide.pdf",
+                    size: "1.9 MB",
+                    format: "pdf",
+                    position: "bottom",
+                  },
+                ],
+              },
+              {
+                id: "ai-b-2",
+                type: "image",
+                imageUrl: "https://images.unsplash.com/photo-1620712943543-bcc4688e7485?auto=format&fit=crop&w=1200&q=80",
+                imageCaption: "Figure 1.1: Neural representation and semantic embedding spaces",
+                imageWidthPct: 85,
+                imageMaxHeightPx: 300,
+                imageAlign: "center",
+                imageFit: "cover",
+                imageRounded: "2xl",
+              },
+            ],
+          },
+          {
+            id: "ai-1-2",
+            title: "Prompt Engineering & Structured JSON Schema Outputs",
+            duration: "26 min",
+            type: "code",
+            summary: "Eliminate brittle regex parsing using constrained JSON decoding and few-shot exemplars.",
+            notes: "Explicit schemas + temperature=0 maximize deterministic extraction.",
+            blocks: [
+              {
+                id: "ai-b-3",
+                type: "quiz",
+                quizQuestion: "Why does lowering temperature toward 0 improve structured JSON extraction reliability?",
+                quizOptions: [
+                  "It increases context window size",
+                  "It makes token sampling greedy/deterministic toward the highest-probability valid tokens",
+                  "It disables the attention mechanism",
+                  "It compresses embeddings to 8-bit",
+                ],
+                quizCorrectIndex: 1,
+                quizExplanation: "Low temperature sharpens the softmax probability distribution, reducing random deviations.",
+                quizPoints: 20,
+              },
+            ],
+          },
+          {
+            id: "ai-1-3",
+            title: "Evaluating Models: Latency, Cost, Faithfulness & Hallucinations",
+            duration: "25 min",
+            type: "reading",
+            summary: "Build automated golden-dataset evals before shipping prompt or model changes.",
+            notes: "Measure Groundedness, Answer Relevance, and Context Recall.",
+            blocks: [
+              {
+                id: "ai-b-4",
+                type: "callout",
+                title: "Never Rely on Vibes",
+                calloutTone: "tip",
+                calloutMessage: "Track a 50-100 example golden test set in CI so every prompt edit is scored quantitatively.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "ai-mod-2",
+        title: "Module 2: Production Hybrid RAG & Vector Search",
+        duration: "6 Hours",
+        lessons: [
+          {
+            id: "ai-2-1",
+            title: "Semantic Chunking, Embeddings & HNSW Vector Indexing",
+            duration: "32 min",
+            type: "reading",
+            summary: "Design chunk sizes, overlap, and HNSW indexes for fast sub-20ms retrieval.",
+            notes: "Preserve section headers inside chunk metadata so retrieved context stays self-contained.",
+            blocks: [
+              {
+                id: "ai-b-5",
+                type: "diagram",
+                title: "Hybrid RAG Retrieval & Reranking Pipeline",
+                diagramMode: "visual",
+                flowchartNodes: [
+                  { id: "r1", label: "User Query", shape: "start", x: 25, y: 145, color: "emerald" },
+                  { id: "r2", label: "Dense + BM25 Search", shape: "process", x: 205, y: 145, color: "indigo" },
+                  { id: "r3", label: "RRF Cross-Encoder", shape: "decision", x: 390, y: 145, color: "amber" },
+                  { id: "r4", label: "Grounded Answer", shape: "io", x: 555, y: 145, color: "blue" },
+                ],
+                flowchartEdges: [
+                  { id: "re1", from: "r1", to: "r2" },
+                  { id: "re2", from: "r2", to: "r3" },
+                  { id: "re3", from: "r3", to: "r4", label: "Top-5" },
+                ],
+              },
+            ],
+          },
+          {
+            id: "ai-2-2",
+            title: "Reciprocal Rank Fusion (RRF) & Cross-Encoder Reranking",
+            duration: "30 min",
+            type: "code",
+            summary: "Fuse dense cosine similarity with lexical BM25 scores in Python.",
+            notes: "RRF formula: score(d) = sum(1 / (k + rank_i(d))).",
+            blocks: [
+              {
+                id: "ai-b-6",
+                type: "code",
+                title: "Reciprocal Rank Fusion in Python",
+                codeLanguage: "python",
+                codeSnippet: `def rrf_fuse(dense_ids, bm25_ids, k=60):\n    scores = {}\n    for rank, doc_id in enumerate(dense_ids):\n        scores[doc_id] = scores.get(doc_id, 0) + 1 / (k + rank + 1)\n    for rank, doc_id in enumerate(bm25_ids):\n        scores[doc_id] = scores.get(doc_id, 0) + 1 / (k + rank + 1)\n    return sorted(scores.items(), key=lambda x: x[1], reverse=True)\n\nprint(rrf_fuse(["docA", "docB"], ["docB", "docC"]))`,
+                codeOutput: "[('docB', 0.0325), ('docA', 0.0164), ('docC', 0.0161)]",
+              },
+            ],
+          },
+          {
+            id: "ai-2-3",
+            title: "Citations, Guardrails & Prompt Injection Defense",
+            duration: "28 min",
+            type: "reading",
+            summary: "Separate untrusted retrieved documents from system instructions.",
+            notes: "Validate tool arguments strictly on the server before execution.",
+            blocks: [
+              {
+                id: "ai-b-7",
+                type: "quiz",
+                quizQuestion: "Why is Hybrid Search (Dense + BM25) superior to pure vector search?",
+                quizOptions: [
+                  "Pure vector search cannot index more than 1,000 rows",
+                  "BM25 catches exact keywords, IDs, and acronyms that dense embeddings may blur",
+                  "BM25 eliminates the need for an LLM",
+                  "Dense vectors only work on images",
+                ],
+                quizCorrectIndex: 1,
+                quizExplanation: "Combining semantic dense vectors with exact lexical BM25 covers both meaning and exact tokens.",
+                quizPoints: 25,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "ai-mod-3",
+        title: "Module 3: Autonomous Tool-Calling Agents",
+        duration: "5 Hours",
+        lessons: [
+          {
+            id: "ai-3-1",
+            title: "ReAct Loops, Tool Schemas & Bounded Execution",
+            duration: "32 min",
+            type: "reading",
+            summary: "Design Thought -> Action -> Observation loops with max-step budgets.",
+            notes: "Always cap max iterations and validate tool parameters with Zod/Pydantic.",
+            blocks: [
+              {
+                id: "ai-b-8",
+                type: "rich_text",
+                title: "Engineering Safe Agent Loops",
+                cardStyle: "accent",
+                content:
+                  "An autonomous agent is a while-loop where the LLM decides either to call a typed tool or return a final answer.\nProduction agents enforce strict step limits, idempotent tools, and human-in-the-loop approval for destructive writes.",
+              },
+            ],
+          },
+          {
+            id: "ai-3-2",
+            title: "Stateful Multi-Agent Workflows & Memory",
+            duration: "30 min",
+            type: "reading",
+            summary: "Coordinate planner, researcher, and verifier agents with shared state.",
+            notes: "Persist checkpoints so long-running workflows survive restarts.",
+            blocks: [
+              {
+                id: "ai-b-9",
+                type: "checklist",
+                title: "Production Agent Readiness",
+                checklistItems: [
+                  { id: "ac1", text: "Enforce max_steps and token budget per run" },
+                  { id: "ac2", text: "Validate all tool JSON arguments on the backend" },
+                  { id: "ac3", text: "Log every tool call & latency trace for debugging" },
+                ],
+              },
+            ],
+          },
+          {
+            id: "ai-3-3",
+            title: "AI Engineering Capstone & Certificate Check",
+            duration: "25 min",
+            type: "quiz",
+            summary: "Complete the final AI Systems assessment to earn your verified certificate.",
+            notes: "Score 100% on this check to finish the course.",
+            blocks: [
+              {
+                id: "ai-b-10",
+                type: "quiz",
+                quizQuestion: "What prevents an autonomous tool-calling agent from entering an infinite costly loop?",
+                quizOptions: [
+                  "Increasing temperature to 2.0",
+                  "Enforcing a strict max-iterations cap, timeout, and loop detection",
+                  "Removing tool descriptions",
+                  "Disabling streaming",
+                ],
+                quizCorrectIndex: 1,
+                quizExplanation: "Bounded step budgets and timeouts guarantee predictable termination and cost control.",
+                quizPoints: 50,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
 ];
-

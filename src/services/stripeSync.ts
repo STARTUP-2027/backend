@@ -441,3 +441,129 @@ export async function handleStripeWebhook(rawBody: Buffer, signature: string) {
 
   return { received: true, eventType: event.type };
 }
+
+/**
+ * Pull the latest subscription state directly from Stripe for a user (used by Student "Sync" & Superadmin "Sync").
+ */
+export async function syncUserSubscriptionFromStripe(userId: string): Promise<{
+  synced: boolean;
+  subscriptionTier: string;
+  status: string;
+  message: string;
+}> {
+  const client = requireStripe();
+  const userRes = await query<{
+    id: string;
+    email: string;
+    stripe_customer_id: string | null;
+    subscription_tier: string;
+    enterprise_owner_id: string | null;
+  }>(
+    `SELECT id, email, stripe_customer_id, subscription_tier, enterprise_owner_id FROM users WHERE id = $1 LIMIT 1`,
+    [userId]
+  );
+  const user = userRes.rows[0];
+  if (!user) throw new Error("User not found");
+
+  if (user.enterprise_owner_id) {
+    return {
+      synced: false,
+      subscriptionTier: user.subscription_tier,
+      status: "enterprise_member",
+      message: "Your seat is managed by your Enterprise holder. Contact your organization admin.",
+    };
+  }
+
+  let customerId = user.stripe_customer_id;
+  if (!customerId) {
+    const found = await client.customers.list({ email: user.email, limit: 1 });
+    if (found.data[0]) {
+      customerId = found.data[0].id;
+      await query(`UPDATE users SET stripe_customer_id = $1 WHERE id = $2`, [customerId, user.id]);
+    }
+  }
+
+  if (!customerId) {
+    return {
+      synced: true,
+      subscriptionTier: user.subscription_tier,
+      status: "no_customer",
+      message: "No Stripe payment record found yet. If you completed payment, please contact the Admin.",
+    };
+  }
+
+  const subs = await client.subscriptions.list({ customer: customerId, status: "all", limit: 10 });
+  const activeSub = subs.data.find((s) => s.status === "active" || s.status === "trialing");
+
+  if (!activeSub) {
+    await query(
+      `UPDATE users SET subscription_tier = 'free', is_trial_active = FALSE, trial_ends_at = NULL WHERE id = $1`,
+      [user.id]
+    );
+    return {
+      synced: true,
+      subscriptionTier: "free",
+      status: "none",
+      message:
+        "No active Stripe subscription found. If you just paid and it is not showing, please contact the Admin.",
+    };
+  }
+
+  let planId = activeSub.metadata?.plan_id;
+  const priceId = activeSub.items.data[0]?.price?.id;
+  if (!planId && priceId) {
+    const pRes = await query<{ id: string }>(
+      `SELECT id FROM subscription_plans WHERE stripe_monthly_price_id = $1 OR stripe_annual_price_id = $1 LIMIT 1`,
+      [priceId]
+    );
+    planId = pRes.rows[0]?.id;
+  }
+  if (!planId || !["starter", "pro", "enterprise"].includes(planId)) {
+    planId = "pro";
+  }
+
+  const isTrial = activeSub.status === "trialing";
+  const trialEnd = activeSub.trial_end ? new Date(activeSub.trial_end * 1000).toISOString() : null;
+  const periodStart = (activeSub as any).current_period_start
+    ? new Date((activeSub as any).current_period_start * 1000).toISOString()
+    : null;
+  const periodEnd = (activeSub as any).current_period_end
+    ? new Date((activeSub as any).current_period_end * 1000).toISOString()
+    : null;
+
+  await query(
+    `INSERT INTO user_subscriptions
+      (user_id, plan_id, stripe_subscription_id, stripe_customer_id, stripe_price_id, billing_interval, status, current_period_start, current_period_end, cancel_at_period_end)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     ON CONFLICT (stripe_subscription_id) DO UPDATE SET
+       plan_id = EXCLUDED.plan_id,
+       status = EXCLUDED.status,
+       current_period_start = EXCLUDED.current_period_start,
+       current_period_end = EXCLUDED.current_period_end,
+       cancel_at_period_end = EXCLUDED.cancel_at_period_end`,
+    [
+      user.id,
+      planId,
+      activeSub.id,
+      customerId,
+      priceId || null,
+      activeSub.items.data[0]?.price?.recurring?.interval === "year" ? "annual" : "monthly",
+      activeSub.status,
+      periodStart,
+      periodEnd,
+      Boolean(activeSub.cancel_at_period_end),
+    ]
+  );
+
+  await query(
+    `UPDATE users SET subscription_tier = $1, is_trial_active = $2, trial_ends_at = $3 WHERE id = $4`,
+    [planId, isTrial, trialEnd, user.id]
+  );
+
+  return {
+    synced: true,
+    subscriptionTier: planId,
+    status: activeSub.status,
+    message: `Subscription synced! Active plan: ${planId.toUpperCase()}.`,
+  };
+}

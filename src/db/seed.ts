@@ -139,6 +139,7 @@ const PLANS = [
       arena1v1Mode: true,
       aiCodeSandbox: true,
       courseStudioAccess: true,
+      maxTeamSeats: 50,
     },
   },
   {
@@ -167,6 +168,7 @@ const PLANS = [
       arena1v1Mode: true,
       aiCodeSandbox: true,
       courseStudioAccess: true,
+      maxTeamSeats: 50,
     },
   },
 ];
@@ -426,8 +428,11 @@ export async function runSeed() {
   );
   const adminId = adminRes.rows[0].id;
 
-  // 4. Seed 10 Full-Fledged Courses, Modules, Lessons & Separated Lesson Contents
+  // 4. Seed 6 Full-Fledged Real Courses (DSA, System Design, AI, Java, English, React)
   const fullCourses = buildFullCoursesCatalog(INITIAL_COURSES);
+  const keepCourseIds = fullCourses.map((c) => c.id);
+  await query(`DELETE FROM courses WHERE NOT (id = ANY($1::text[]))`, [keepCourseIds]);
+
   for (const c of fullCourses) {
     const requiredTier = c.price === 0 ? "free" : "pro";
     await query(
@@ -438,6 +443,13 @@ export async function runSeed() {
          title = EXCLUDED.title,
          tagline = EXCLUDED.tagline,
          description = EXCLUDED.description,
+         category = EXCLUDED.category,
+         category_label = EXCLUDED.category_label,
+         duration = EXCLUDED.duration,
+         lessons_count = EXCLUDED.lessons_count,
+         price_cents = EXCLUDED.price_cents,
+         required_tier = EXCLUDED.required_tier,
+         banner_gradient = EXCLUDED.banner_gradient,
          thumbnail_url = EXCLUDED.thumbnail_url,
          skills = EXCLUDED.skills`,
       [
@@ -494,7 +506,13 @@ export async function runSeed() {
              summary = EXCLUDED.summary,
              notes = EXCLUDED.notes,
              video_url = EXCLUDED.video_url,
-             code_snippet = EXCLUDED.code_snippet`,
+             code_snippet = EXCLUDED.code_snippet,
+             lab_objective = EXCLUDED.lab_objective,
+             expected_output = EXCLUDED.expected_output,
+             content_blocks = EXCLUDED.content_blocks,
+             quizzes = EXCLUDED.quizzes,
+             resources = EXCLUDED.resources,
+             flashcards = EXCLUDED.flashcards`,
           [
             l.id,
             l.summary || "",
@@ -516,7 +534,7 @@ export async function runSeed() {
   }
 
   // Enroll student in initial courses
-  for (const cid of ["ai-agents-masterclass", "fullstack-react-nextjs", "rust-systems"]) {
+  for (const cid of ["dsa-mastery", "react-19-modern-architecture", "java-core-spring-boot"]) {
     await query(
       `INSERT INTO enrollments (user_id, course_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
       [studentId, cid]
@@ -639,7 +657,7 @@ export async function runSeed() {
 
   await query(
     `INSERT INTO certificates (credential_id, user_id, course_id, course_title, student_name, instructor_name, skills)
-     VALUES ('ASTRA-CERT-8849-2026', $1, 'fullstack-react-nextjs', 'Full-Stack Web Architecture: React 19 & Next.js', 'Alex Morgan', 'Elena Rostova', '["React 19","Server Components","Next.js 15","PostgreSQL"]'::jsonb)
+     VALUES ('ASTRA-CERT-8849-2026', $1, 'react-19-modern-architecture', 'React 19 & Modern Frontend Architecture', 'Alex Morgan', 'Maya Lin', '["React 19","Custom Hooks","Server Components","TypeScript"]'::jsonb)
      ON CONFLICT (credential_id) DO NOTHING`,
     [studentId]
   );
@@ -650,8 +668,8 @@ export async function runSeed() {
     await query(
       `INSERT INTO user_notes (user_id, course_id, course_title, lesson_id, lesson_title, note_text, snippet, language, folder, tags)
        VALUES
-       ($1, 'ai-agents-masterclass', 'Autonomous AI Agents & LLM Systems', 'ai-1-1', 'Introduction to Agentic Architectures vs Traditional LLM Calls', 'Key concept: Autonomous Agent cycle operates in Perception -> Planning -> Tool Dispatch -> Reflection loop.', 'const workflow = new StateGraph(AgentState).addNode("agent", callModel).addNode("tools", toolExecutor);', 'TypeScript', 'Architecture', '["Architecture","LangGraph","AI"]'::jsonb),
-       ($1, 'fullstack-react-nextjs', 'Full-Stack Web Architecture: React 19 & Next.js', 'fs-1-1', 'React 19 Server Components Architecture & Actions', 'Server Actions eliminate manual API handlers and provide zero-bundle RPC invocation directly with optimistic UI updates.', '"use server";\nexport async function updateProfile(formData) { return { ok: true }; }', 'TypeScript', 'React', '["React 19","Server Actions","Full-Stack"]'::jsonb)`,
+       ($1, 'ai-agents-llm-systems', 'AI Engineering, RAG & Autonomous LLM Systems', 'ai-1-1', 'How Transformers Predict Tokens: Self-Attention & KV Cache', 'Key concept: KV caching stores past Key and Value tensors so autoregressive decoding avoids O(N^2) recomputation.', 'function attention(Q, K, V) { /* scaled dot product */ }', 'TypeScript', 'Architecture', '["Transformers","LLM","AI"]'::jsonb),
+       ($1, 'react-19-modern-architecture', 'React 19 & Modern Frontend Architecture', 'react-1-1', 'How React Renders: Virtual DOM, Keys & Fiber Reconciliation', 'Keep render functions pure and use stable IDs as keys for dynamic lists.', 'const [optimistic, addOptimistic] = useOptimistic(state, updateFn);', 'TypeScript', 'React', '["React 19","Fiber","Hooks"]'::jsonb)`,
       [studentId]
     );
   }
@@ -661,8 +679,8 @@ export async function runSeed() {
     await query(
       `INSERT INTO user_flashcards (user_id, course_id, category, front, back, mastered)
        VALUES
-       ($1, 'ai-agents-masterclass', 'AI & LangGraph', 'What is the primary difference between a Cyclic Agent Graph and a DAG?', 'A Cyclic Graph allows self-reflection, error retries, and multi-step tool execution loops until the objective is satisfied.', FALSE),
-       ($1, 'fullstack-react-nextjs', 'React 19', 'What is the role of useActionState in React 19?', 'It manages pending status, returned state, and form action dispatch for async server actions.', TRUE)`,
+       ($1, 'ai-agents-llm-systems', 'AI & Hybrid RAG', 'Why combine dense embeddings with BM25 lexical search?', 'BM25 catches exact keywords, IDs, and acronyms while dense vectors capture semantic meaning.', FALSE),
+       ($1, 'react-19-modern-architecture', 'React 19', 'What is the role of useOptimistic in React 19?', 'It renders an immediate optimistic UI state while an async action is pending and reconciles on completion.', TRUE)`,
       [studentId]
     );
   }

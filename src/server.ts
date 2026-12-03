@@ -1,678 +1,1548 @@
 import express, { Request, Response } from "express";
 import cors from "cors";
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
-import { INITIAL_COURSES } from "./data/coursesData.js";
+import helmet from "helmet";
+import cookieParser from "cookie-parser";
+import rateLimit from "express-rate-limit";
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
+import dotenv from "dotenv";
+import { z } from "zod";
+import { query, checkDbHealth } from "./db/pool.js";
 import {
-  Course,
-  UserProfile,
-  SubscriptionPlan,
-  SubscriptionModalConfig,
-  Lesson,
-} from "./types.js";
+  optionalAuth,
+  requireAuth,
+  requireRole,
+  signAccessToken,
+  signRefreshToken,
+  hasTierAccess,
+  TIER_RANK,
+  SubscriptionTier,
+} from "./middleware/auth.js";
+import {
+  syncPlansToStripe,
+  syncPlansFromStripe,
+  updatePlanAndSyncStripe,
+  createCheckoutSession,
+  handleStripeWebhook,
+  syncUserSubscriptionFromStripe,
+} from "./services/stripeSync.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+const PORT = Number(process.env.PORT) || 5000;
 
-// Middleware
+// ================= 1. SECURITY & RATE LIMITING =================
 app.use(
-  cors({
-    origin: ["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:3000"],
-    credentials: true,
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
   })
 );
-app.use(express.json({ limit: "15mb" }));
+const allowedOrigins = new Set([
+  process.env.FRONTEND_URL || "http://localhost:3000",
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "http://localhost:5173",
+  "http://127.0.0.1:3000",
+  "http://127.0.0.1:3001",
+]);
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error(`CORS blocked for origin: ${origin}`));
+      }
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+app.options("*", cors());
+app.use(cookieParser());
 
-// ================= IN-MEMORY DATA STORE (DB READY) =================
-let courses: Course[] = [...INITIAL_COURSES];
+const globalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: "Too many requests, please slow down." },
+});
 
-// Load DSA Sheets data safely from disk
-let sheetsData: any = null;
-try {
-  const sheetsPath = path.join(__dirname, "data", "sheetsData.json");
-  if (fs.existsSync(sheetsPath)) {
-    sheetsData = JSON.parse(fs.readFileSync(sheetsPath, "utf8"));
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: "Too many auth attempts. Try again in 15 minutes." },
+});
+
+app.use("/api", globalLimiter);
+
+// Stripe Webhook MUST receive raw body BEFORE express.json()
+app.post(
+  "/api/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  async (req: Request, res: Response) => {
+    try {
+      const sig = req.headers["stripe-signature"];
+      if (!sig || typeof sig !== "string") {
+        res.status(400).json({ success: false, message: "Missing stripe-signature header" });
+        return;
+      }
+      const result = await handleStripeWebhook(req.body as Buffer, sig);
+      res.json(result);
+    } catch (err: any) {
+      console.error("Stripe webhook error:", err.message);
+      res.status(400).json({ success: false, message: err.message });
+    }
   }
-} catch (err) {
-  console.error("Failed to load sheetsData.json:", err);
+);
+
+app.use(express.json({ limit: "2mb" }));
+
+// ================= HELPERS =================
+function parsePagination(req: Request, defaultLimit = 9, maxLimit = 50) {
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(maxLimit, Math.max(1, Number(req.query.limit) || defaultLimit));
+  const offset = (page - 1) * limit;
+  return { page, limit, offset };
 }
 
-// User state
-const DEFAULT_STUDENT: UserProfile = {
-  id: "std_01",
-  email: "student@astra.edu",
-  name: "Alex Morgan",
-  role: "student",
-  avatar: "AM",
-  title: "Aspiring AI & Full-Stack Engineer",
-  xp: 1450,
-  streak: 14,
-  enrolledCourseIds: ["ai-agents-masterclass", "fullstack-react-nextjs", "rust-systems"],
-  completedLessonIds: ["ai-1-1", "ai-1-2", "ai-1-3", "fs-1-1", "fs-1-2"],
-  subscriptionTier: "pro",
-  isTrialActive: true,
-  trialDaysLeft: 3,
-  dailyProblemsSolved: 4,
-  lastSolvedDate: new Date().toISOString().split("T")[0],
-};
+function hashToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
 
-const DEFAULT_ADMIN: UserProfile = {
-  id: "adm_01",
-  email: "admin@astra.edu",
-  name: "Dr. Sarah Chen",
-  role: "admin",
-  avatar: "SC",
-  title: "Head of Curriculum & Platform Admin",
-  xp: 4900,
-  streak: 42,
-  enrolledCourseIds: ["ai-agents-masterclass", "fullstack-react-nextjs", "rust-systems", "cloud-devops-k8s"],
-  completedLessonIds: [],
-  subscriptionTier: "enterprise",
-  isTrialActive: false,
-  dailyProblemsSolved: 0,
-};
-
-let currentUser: UserProfile = { ...DEFAULT_STUDENT };
-
-// Subscription Plans
-const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
-  {
-    id: "starter",
-    name: "Starter Pass",
-    badge: "Free Tier",
-    tagline: "For self-paced developers starting their tech and algorithmic journey.",
-    monthlyPrice: 19,
-    annualMonthlyPrice: 15,
-    annualDiscountPct: 20,
-    currency: "USD",
-    ctaText: "Start 3-Day Free Trial",
-    features: [
-      "Access to 10 foundational courses",
-      "Curated Pattern-Wise DSA Sheets (380+ problems)",
-      "Daily problem limit: 10 problems/day",
-      "Community Discord access",
-      "Standard certificate generation",
-    ],
-    limits: {
-      maxCoursesAccess: 10,
-      dailyDsaProblemLimit: 10,
-      verifiedCertificates: false,
-      arena1v1Mode: false,
-      aiCodeSandbox: true,
-      courseStudioAccess: false,
-    },
-  },
-  {
-    id: "pro",
-    name: "Pro All-Access",
-    badge: "Most Popular",
-    isPopular: true,
-    tagline: "For ambitious engineers advancing to Senior, Staff, and AI Architect roles.",
-    monthlyPrice: 49,
-    annualMonthlyPrice: 39,
-    annualDiscountPct: 20,
-    currency: "USD",
-    ctaText: "Get Pro All-Access",
-    features: [
-      "Unlimited access to all 50+ masterclasses",
-      "Unrestricted 620+ Pattern DSA Sheets & video solutions",
-      "Unlimited daily problem practice",
-      "Verified cryptographic certificates (LinkedIn shareable)",
-      "Live 1v1 Battle Arena & timed hackathon leagues",
-      "Interactive dynamic course studio with flowchart diagrams",
-      "AI Code Debugging sandbox with real-time feedback",
-    ],
-    limits: {
-      maxCoursesAccess: "unlimited",
-      dailyDsaProblemLimit: "unlimited",
-      verifiedCertificates: true,
-      arena1v1Mode: true,
-      aiCodeSandbox: true,
-      courseStudioAccess: true,
-    },
-  },
-  {
-    id: "enterprise",
-    name: "Team & Enterprise",
-    badge: "Enterprise",
-    tagline: "For engineering teams and orgs scaling technical excellence.",
-    monthlyPrice: 99,
-    annualMonthlyPrice: 79,
-    annualDiscountPct: 20,
-    currency: "USD",
-    ctaText: "Talk to Sales",
-    features: [
-      "Everything in Pro All-Access for up to 50 engineers",
-      "Custom internal Course Authoring Studio & custom blueprints",
-      "Team skill analytics & progress dashboards",
-      "Single Sign-On (SSO) & corporate invoicing",
-      "Dedicated curriculum advisor & custom track pipelines",
-      "Private live architecture workshops & mock interviews",
-    ],
-    limits: {
-      maxCoursesAccess: "unlimited",
-      dailyDsaProblemLimit: "unlimited",
-      verifiedCertificates: true,
-      arena1v1Mode: true,
-      aiCodeSandbox: true,
-      courseStudioAccess: true,
-    },
-  },
-];
-
-// Dynamic Modal Configurations
-const MODAL_CONFIG: SubscriptionModalConfig = {
-  upgradeModal: {
-    badge: "Subscription Required",
-    title: "Unlock Astra Pro All-Access",
-    subtitle: "To access this masterclass and unlimited algorithmic patterns, activate your 3-day free trial or upgrade to Pro.",
-    priceDisplay: "$39/mo billed annually (Save 20%)",
-    annualDiscountBadge: "SAVE 20%",
-    ctaPrimary: "Start 3-Day Free Trial",
-    ctaSecondary: "View Membership Plans",
-    guaranteeNotice: "Cancel anytime with 1 click. Zero commitments.",
-    perks: [
-      { icon: "⚡", text: "Unlimited access to all 50+ engineering masterclasses" },
-      { icon: "🧠", text: "620+ Pattern-Wise DSA Sheet with video solutions & editorials" },
-      { icon: "🏆", text: "Verified cryptographic completion certificates (LinkedIn shareable)" },
-      { icon: "🤖", text: "Interactive Code Sandbox, dynamic SVG diagrams & quiz assessments" },
-      { icon: "⚔️", text: "Live 1v1 Contest Arena & weekly speed hackathons" },
-    ],
-  },
-  limitReachedModal: {
-    title: "Daily Practice Limit Reached",
-    subtitle: "Free tier accounts are limited to 10 DSA problems per day. Upgrade to Pro for unlimited solutions, hints, and video breakdowns.",
-    ctaText: "Unlock Unlimited Practice",
-    perks: [
-      { icon: "🚀", text: "Unlimited daily submissions across all 620+ problems" },
-      { icon: "💡", text: "Instant editorial solutions & video code walkthroughs" },
-      { icon: "📊", text: "Company-specific interview tags (Google, Amazon, Meta, Stripe)" },
-    ],
-  },
-};
-
-// ================= REST API ROUTES =================
-
-// Healthcheck (AWS ALB target)
-app.get("/api/health", (_req: Request, res: Response) => {
-  res.json({
-    status: "ok",
-    service: "Astra Academy Node.js API",
+// ================= 2. HEALTHCHECK =================
+app.get("/api/health", async (_req: Request, res: Response) => {
+  const dbOk = await checkDbHealth();
+  res.status(dbOk ? 200 : 503).json({
+    status: dbOk ? "ok" : "degraded",
+    database: dbOk ? "connected" : "disconnected",
+    service: "Astra Academy PostgreSQL + Stripe API",
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
   });
 });
 
-// ================= 1. SUBSCRIPTION & SECURITY APIS =================
-
-// GET /api/subscription/plans
-app.get("/api/subscription/plans", (_req: Request, res: Response) => {
-  res.json({ success: true, data: SUBSCRIPTION_PLANS });
+// ================= 3. AUTHENTICATION & SESSIONS =================
+const registerSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(8),
+  name: z.string().min(2).max(80),
 });
 
-// GET /api/subscription/status
-app.get("/api/subscription/status", (_req: Request, res: Response) => {
-  const today = new Date().toISOString().split("T")[0];
-  if (currentUser.lastSolvedDate !== today) {
-    currentUser.dailyProblemsSolved = 0;
-    currentUser.lastSolvedDate = today;
-  }
-
-  const currentPlan = SUBSCRIPTION_PLANS.find((p) => p.id === currentUser.subscriptionTier) || SUBSCRIPTION_PLANS[0];
-  const isUnlimited = currentPlan.limits.dailyDsaProblemLimit === "unlimited";
-  const dailyLimit = isUnlimited ? 999999 : (currentPlan.limits.dailyDsaProblemLimit as number);
-  const remainingProblems = Math.max(0, dailyLimit - currentUser.dailyProblemsSolved);
-
-  res.json({
-    success: true,
-    tier: currentUser.subscriptionTier,
-    plan: currentPlan,
-    isTrialActive: Boolean(currentUser.isTrialActive),
-    trialDaysLeft: currentUser.trialDaysLeft ?? 0,
-    dailyLimit: isUnlimited ? "unlimited" : dailyLimit,
-    dailyProblemsSolved: currentUser.dailyProblemsSolved,
-    remainingProblems: isUnlimited ? "unlimited" : remainingProblems,
-    canAccessStudio: currentPlan.limits.courseStudioAccess || currentUser.role === "admin",
-    canAccessArena: currentPlan.limits.arena1v1Mode,
-    canClaimCertificate: currentPlan.limits.verifiedCertificates,
-  });
-});
-
-// GET /api/subscription/modal-config
-app.get("/api/subscription/modal-config", (_req: Request, res: Response) => {
-  res.json({ success: true, data: MODAL_CONFIG });
-});
-
-// POST /api/subscription/check-access (Security Gate)
-app.post("/api/subscription/check-access", (req: Request, res: Response) => {
-  const { resourceType, resourceId } = req.body;
-
-  if (currentUser.role === "admin") {
-    res.json({ allowed: true });
+app.post("/api/auth/register", authLimiter, async (req: Request, res: Response) => {
+  const parsed = registerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: "Invalid registration input", errors: parsed.error.flatten() });
     return;
   }
 
-  if (resourceType === "course") {
-    const course = courses.find((c) => c.id === resourceId || c.slug === resourceId);
-    if (!course) {
-      res.status(404).json({ allowed: false, message: "Course not found" });
-      return;
-    }
-
-    const isEnrolled = currentUser.enrolledCourseIds.includes(course.id);
-    const hasActiveSubscription =
-      currentUser.subscriptionTier === "pro" ||
-      currentUser.subscriptionTier === "enterprise" ||
-      currentUser.isTrialActive;
-
-    if (course.price === 0 || isEnrolled || hasActiveSubscription) {
-      res.json({ allowed: true });
-      return;
-    }
-
-    res.json({
-      allowed: false,
-      reason: "subscription_required",
-      modalConfig: MODAL_CONFIG.upgradeModal,
-    });
+  const email = parsed.data.email.trim().toLowerCase();
+  const existing = await query(`SELECT id FROM users WHERE email = $1`, [email]);
+  if ((existing.rowCount ?? 0) > 0) {
+    res.status(409).json({ success: false, message: "An account with this email already exists" });
     return;
   }
 
-  if (resourceType === "dsa_problem") {
-    const currentPlan = SUBSCRIPTION_PLANS.find((p) => p.id === currentUser.subscriptionTier) || SUBSCRIPTION_PLANS[0];
-    const isUnlimited = currentPlan.limits.dailyDsaProblemLimit === "unlimited";
+  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+  const avatar = parsed.data.name
+    .split(" ")
+    .map((p) => p[0])
+    .join("")
+    .toUpperCase()
+    .slice(0, 2);
 
-    if (!isUnlimited && currentUser.dailyProblemsSolved >= (currentPlan.limits.dailyDsaProblemLimit as number)) {
-      res.json({
-        allowed: false,
-        reason: "limit_reached",
-        modalConfig: MODAL_CONFIG.limitReachedModal,
-      });
-      return;
-    }
-
-    res.json({ allowed: true });
-    return;
-  }
-
-  res.json({ allowed: true });
-});
-
-// POST /api/subscription/upgrade
-app.post("/api/subscription/upgrade", (req: Request, res: Response) => {
-  const { planId, startTrial } = req.body;
-
-  if (startTrial) {
-    currentUser.isTrialActive = true;
-    currentUser.trialDaysLeft = 3;
-    currentUser.subscriptionTier = "pro";
-    res.json({
-      success: true,
-      message: "3-Day Pro Trial activated successfully!",
-      user: currentUser,
-    });
-    return;
-  }
-
-  if (planId === "starter" || planId === "pro" || planId === "enterprise") {
-    currentUser.subscriptionTier = planId;
-    currentUser.isTrialActive = false;
-    res.json({
-      success: true,
-      message: `Upgraded to ${planId.toUpperCase()} plan successfully!`,
-      user: currentUser,
-    });
-    return;
-  }
-
-  res.status(400).json({ success: false, message: "Invalid planId provided" });
-});
-
-// ================= 2. COURSES API =================
-
-// GET /api/courses
-app.get("/api/courses", (req: Request, res: Response) => {
-  const { category, level, q } = req.query;
-  let filtered = [...courses];
-
-  if (category && typeof category === "string" && category !== "all") {
-    filtered = filtered.filter(
-      (c) => c.category === category || c.categoryLabel.toLowerCase().includes(category.toLowerCase())
-    );
-  }
-
-  if (level && typeof level === "string" && level !== "all") {
-    filtered = filtered.filter((c) => c.level.toLowerCase() === level.toLowerCase());
-  }
-
-  if (q && typeof q === "string") {
-    const query = q.toLowerCase();
-    filtered = filtered.filter(
-      (c) =>
-        c.title.toLowerCase().includes(query) ||
-        c.description.toLowerCase().includes(query) ||
-        c.skills.some((s) => s.toLowerCase().includes(query))
-    );
-  }
-
-  res.json({ success: true, count: filtered.length, data: filtered });
-});
-
-// GET /api/courses/:id
-app.get("/api/courses/:id", (req: Request, res: Response) => {
-  const { id } = req.params;
-  const course = courses.find((c) => c.id === id || c.slug === id);
-  if (!course) {
-    res.status(404).json({ success: false, message: `Course '${id}' not found` });
-    return;
-  }
-  res.json({ success: true, data: course });
-});
-
-// GET /api/courses/:id/lessons/:lessonId (Secure Lesson Content Delivery)
-app.get("/api/courses/:id/lessons/:lessonId", (req: Request, res: Response) => {
-  const { id, lessonId } = req.params;
-  const course = courses.find((c) => c.id === id || c.slug === id);
-  if (!course) {
-    res.status(404).json({ success: false, message: "Course not found" });
-    return;
-  }
-
-  let foundLesson: Lesson | null = null;
-  for (const mod of course.modules) {
-    const l = mod.lessons.find((item) => item.id === lessonId);
-    if (l) {
-      foundLesson = l;
-      break;
-    }
-  }
-
-  if (!foundLesson) {
-    res.status(404).json({ success: false, message: "Lesson not found" });
-    return;
-  }
-
-  res.json({ success: true, lesson: foundLesson });
-});
-
-// POST /api/courses (Create or Update with Dynamic Blocks)
-app.post("/api/courses", (req: Request, res: Response) => {
-  const newCourseData = req.body;
-  if (!newCourseData.title) {
-    res.status(400).json({ success: false, message: "Course title is required" });
-    return;
-  }
-
-  const existingIndex = courses.findIndex(
-    (c) => c.id === newCourseData.id || c.slug === newCourseData.slug
+  const inserted = await query(
+    `INSERT INTO users (email, password_hash, name, avatar, role_id, subscription_tier, is_trial_active, trial_ends_at)
+     VALUES ($1,$2,$3,$4,'student','free',FALSE, NULL)
+     RETURNING id, email, name, avatar, title, role_id, subscription_tier, xp, streak, is_trial_active, trial_ends_at`,
+    [email, passwordHash, parsed.data.name.trim(), avatar || "AA"]
   );
-  if (existingIndex >= 0) {
-    courses[existingIndex] = { ...courses[existingIndex], ...newCourseData };
-    res.json({ success: true, message: "Course updated successfully", data: courses[existingIndex] });
+  const user = inserted.rows[0];
+
+  const accessToken = signAccessToken({ userId: user.id, role: user.role_id });
+  const refreshToken = signRefreshToken({ userId: user.id });
+
+  await query(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, ip_address, user_agent)
+     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)`,
+    [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]
+  );
+
+  res.cookie("astra_access_token", accessToken, { httpOnly: true, sameSite: "lax", maxAge: 15 * 60 * 1000 });
+  res.cookie("astra_refresh_token", refreshToken, { httpOnly: true, sameSite: "lax", maxAge: 7 * 24 * 60 * 60 * 1000 });
+
+  res.status(201).json({ success: true, accessToken, user });
+});
+
+const loginSchema = z.object({
+  email: z.string().min(3),
+  password: z.string().min(4),
+});
+
+app.post("/api/auth/login", authLimiter, async (req: Request, res: Response) => {
+  const parsed = loginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: "Email and password are required" });
+    return;
+  }
+
+  let cleanEmail = parsed.data.email.trim().toLowerCase();
+  if (cleanEmail === "student") cleanEmail = "student@astra.edu";
+  if (cleanEmail === "admin") cleanEmail = "admin@astra.edu";
+
+  const userRes = await query(
+    `SELECT id, email, password_hash, name, avatar, title, role_id, subscription_tier, xp, streak, is_trial_active, trial_ends_at, status
+     FROM users WHERE email = $1 LIMIT 1`,
+    [cleanEmail]
+  );
+  const user = userRes.rows[0];
+  if (!user || !(await bcrypt.compare(parsed.data.password, user.password_hash))) {
+    res.status(401).json({ success: false, message: "Invalid email or password" });
+    return;
+  }
+  if (user.status !== "active") {
+    res.status(403).json({ success: false, message: "Account is suspended or inactive" });
+    return;
+  }
+
+  const accessToken = signAccessToken({ userId: user.id, role: user.role_id });
+  const refreshToken = signRefreshToken({ userId: user.id });
+
+  await query(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, ip_address, user_agent)
+     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)`,
+    [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]
+  );
+
+  res.cookie("astra_access_token", accessToken, { httpOnly: true, sameSite: "lax", maxAge: 15 * 60 * 1000 });
+  res.cookie("astra_refresh_token", refreshToken, { httpOnly: true, sameSite: "lax", maxAge: 7 * 24 * 60 * 60 * 1000 });
+
+  const { password_hash: _pw, ...safeUser } = user;
+  res.json({ success: true, accessToken, user: safeUser });
+});
+
+app.post("/api/auth/logout", async (req: Request, res: Response) => {
+  const rt = req.cookies?.astra_refresh_token;
+  if (rt) {
+    await query(`UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1`, [hashToken(rt)]);
+  }
+  res.clearCookie("astra_access_token");
+  res.clearCookie("astra_refresh_token");
+  res.json({ success: true, message: "Logged out" });
+});
+
+app.get("/api/user/profile", requireAuth, async (req: Request, res: Response) => {
+  const userRes = await query(
+    `SELECT id, email, name, avatar, title, role_id AS role, subscription_tier AS "subscriptionTier",
+            xp, streak, daily_problems_solved AS "dailyProblemsSolved", is_trial_active AS "isTrialActive",
+            trial_ends_at AS "trialEndsAt", stripe_customer_id AS "stripeCustomerId",
+            enterprise_owner_id AS "enterpriseOwnerId"
+     FROM users WHERE id = $1`,
+    [req.user!.id]
+  );
+
+  let enrolledCourseIds: string[] = [];
+  if (req.user!.enterpriseOwnerId) {
+    if (req.user!.enterpriseAccessActive) {
+      const ownerEnrolled = await query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [
+        req.user!.enterpriseOwnerId,
+      ]);
+      enrolledCourseIds = ownerEnrolled.rows.map((r) => r.course_id);
+    } else {
+      enrolledCourseIds = [];
+    }
   } else {
-    const newCourse: Course = {
-      ...newCourseData,
-      id: newCourseData.id || newCourseData.slug || `course-${Date.now()}`,
-      studentsCount: newCourseData.studentsCount || 1,
-      rating: newCourseData.rating || 5.0,
-      reviewsCount: newCourseData.reviewsCount || 1,
-    };
-    courses.unshift(newCourse);
-    res.status(201).json({ success: true, message: "Course created successfully", data: newCourse });
+    const enrolled = await query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [req.user!.id]);
+    enrolledCourseIds = enrolled.rows.map((r) => r.course_id);
   }
-});
-
-// DELETE /api/courses/:id
-app.delete("/api/courses/:id", (req: Request, res: Response) => {
-  const { id } = req.params;
-  const initialLen = courses.length;
-  courses = courses.filter((c) => c.id !== id && c.slug !== id);
-  if (courses.length === initialLen) {
-    res.status(404).json({ success: false, message: "Course not found" });
-    return;
-  }
-  res.json({ success: true, message: "Course deleted successfully" });
-});
-
-// ================= 3. DSA SHEETS API (Lightweight On-Demand Data Delivery) =================
-
-// GET /api/dsa-sheets (Metadata index only)
-app.get("/api/dsa-sheets", (_req: Request, res: Response) => {
-  if (!sheetsData || !sheetsData.sheets) {
-    res.status(500).json({ success: false, message: "DSA sheets data not loaded" });
-    return;
-  }
-
-  const sheetsSummary = sheetsData.sheets.map((s: any) => {
-    let totalProblems = 0;
-    (s.topics || []).forEach((t: any) => {
-      (t.patterns || []).forEach((p: any) => {
-        totalProblems += (p.problems || []).length;
-      });
-    });
-
-    return {
-      id: s.id,
-      slug: s.slug,
-      name: s.name,
-      description: s.description,
-      topicsCount: (s.topics || []).length,
-      problemsCount: totalProblems || s.problemCount || 385,
-    };
-  });
+  const completed = await query(`SELECT lesson_id FROM lesson_progress WHERE user_id = $1`, [req.user!.id]);
 
   res.json({
     success: true,
-    sheets: sheetsSummary,
-  });
-});
-
-// GET /api/dsa-sheets/:slug (Detailed Sheet with Topics, Patterns & Gated Problems)
-app.get("/api/dsa-sheets/:slug", (req: Request, res: Response) => {
-  if (!sheetsData || !sheetsData.sheets) {
-    res.status(500).json({ success: false, message: "DSA sheets data not loaded" });
-    return;
-  }
-
-  const { slug } = req.params;
-  const sheet = sheetsData.sheets.find((s: any) => s.slug === slug);
-  if (!sheet) {
-    res.status(404).json({ success: false, message: `Sheet '${slug}' not found` });
-    return;
-  }
-
-  const isPro = currentUser.subscriptionTier === "pro" || currentUser.subscriptionTier === "enterprise" || currentUser.role === "admin";
-
-  // Sanitize and gate solutions/hints based on subscription
-  const sanitizedTopics = (sheet.topics || []).map((t: any) => ({
-    ...t,
-    patterns: (t.patterns || []).map((p: any) => ({
-      ...p,
-      problems: (p.problems || []).map((prob: any) => {
-        const isHard = prob.difficulty === "HARD";
-        const isLocked = isHard && !isPro;
-        return {
-          ...prob,
-          isLocked,
-          hint: isLocked ? "🔒 Upgrade to Astra Pro to reveal editorial hints & solution" : prob.hint,
-          youtubeUrl: isLocked ? undefined : prob.youtubeUrl,
-        };
-      }),
-    })),
-  }));
-
-  res.json({
-    success: true,
-    sheet: {
-      ...sheet,
-      topics: sanitizedTopics,
+    user: {
+      ...userRes.rows[0],
+      subscriptionTier: req.user!.subscriptionTier,
+      enterpriseOwnerId: req.user!.enterpriseOwnerId,
+      enterpriseOwnerName: req.user!.enterpriseOwnerName || null,
+      enterpriseAccessActive: Boolean(req.user!.enterpriseAccessActive),
+      enrolledCourseIds,
+      completedLessonIds: completed.rows.map((r) => r.lesson_id),
     },
   });
 });
 
-// POST /api/dsa-sheets/solve (Track Solved Problems & Check Daily Limit)
-app.post("/api/dsa-sheets/solve", (req: Request, res: Response) => {
-  const { problemId } = req.body;
-  if (!problemId) {
-    res.status(400).json({ success: false, message: "problemId is required" });
+app.get("/api/user/dashboard", requireAuth, async (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const [userRes, enrollCount, certCount, dsaSolvedCount] = await Promise.all([
+    query(`SELECT xp, streak, subscription_tier, is_trial_active FROM users WHERE id = $1`, [userId]),
+    query(`SELECT COUNT(*)::int AS count FROM enrollments WHERE user_id = $1`, [userId]),
+    query(`SELECT COUNT(*)::int AS count FROM certificates WHERE user_id = $1`, [userId]),
+    query(`SELECT COUNT(*)::int AS count FROM user_dsa_progress WHERE user_id = $1 AND is_solved = TRUE`, [userId]),
+  ]);
+
+  res.json({
+    success: true,
+    stats: {
+      ...userRes.rows[0],
+      enrolledCoursesCount: enrollCount.rows[0].count,
+      certificatesCount: certCount.rows[0].count,
+      dsaSolvedCount: dsaSolvedCount.rows[0].count,
+    },
+  });
+});
+
+// ================= 4. SUBSCRIPTIONS, PLANS & STRIPE =================
+app.get("/api/subscription/plans", async (_req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT id, name, badge, tagline, is_popular AS "isPopular",
+            (monthly_price_cents / 100.0)::float AS "monthlyPrice",
+            (annual_monthly_price_cents / 100.0)::float AS "annualMonthlyPrice",
+            annual_discount_pct AS "annualDiscountPct",
+            currency, cta_text AS "ctaText", features, limits,
+            stripe_product_id AS "stripeProductId",
+            stripe_monthly_price_id AS "stripeMonthlyPriceId",
+            stripe_annual_price_id AS "stripeAnnualPriceId"
+     FROM subscription_plans
+     WHERE is_active = TRUE
+     ORDER BY sort_order ASC`
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.get("/api/subscription/status", optionalAuth, async (req: Request, res: Response) => {
+  const tier: SubscriptionTier = req.user ? req.user.subscriptionTier : "free";
+  const planRes = await query(`SELECT * FROM subscription_plans WHERE id = $1`, [tier]);
+  const plan = planRes.rows[0];
+  const limits = plan?.limits || { dailyDsaProblemLimit: 5, verifiedCertificates: false, arena1v1Mode: false };
+
+  let dailyProblemsSolved = 0;
+  if (req.user) {
+    const uRes = await query(`SELECT daily_problems_solved, last_solved_date FROM users WHERE id = $1`, [req.user.id]);
+    const today = new Date().toISOString().split("T")[0];
+    if (uRes.rows[0]?.last_solved_date?.toISOString?.().startsWith(today)) {
+      dailyProblemsSolved = uRes.rows[0].daily_problems_solved;
+    }
+  }
+
+  const isUnlimited = limits.dailyDsaProblemLimit === "unlimited";
+  const dailyLimit = isUnlimited ? "unlimited" : Number(limits.dailyDsaProblemLimit || 5);
+
+  res.json({
+    success: true,
+    tier,
+    plan,
+    isTrialActive: Boolean(req.user?.isTrialActive),
+    dailyLimit,
+    dailyProblemsSolved,
+    remainingProblems: isUnlimited ? "unlimited" : Math.max(0, (dailyLimit as number) - dailyProblemsSolved),
+    canAccessStudio: Boolean(limits.courseStudioAccess) || req.user?.role === "admin" || req.user?.role === "instructor",
+    canAccessArena: Boolean(limits.arena1v1Mode) || req.user?.role === "admin",
+    canClaimCertificate: Boolean(limits.verifiedCertificates) || req.user?.role === "admin",
+  });
+});
+
+app.get("/api/subscription/invoices", requireAuth, async (req: Request, res: Response) => {
+  const { page, limit, offset } = parsePagination(req, 10);
+  const { rows } = await query(
+    `SELECT id, stripe_invoice_id AS "stripeInvoiceId", amount_paid_cents AS "amountPaidCents",
+            currency, status, hosted_invoice_url AS "hostedInvoiceUrl", invoice_pdf_url AS "invoicePdfUrl",
+            paid_at AS "paidAt", created_at AS "createdAt", COUNT(*) OVER()::int AS total_count
+     FROM subscription_invoices
+     WHERE user_id = $1
+     ORDER BY created_at DESC
+     LIMIT $2 OFFSET $3`,
+    [req.user!.id, limit, offset]
+  );
+  const total = rows[0]?.total_count || 0;
+  res.json({ success: true, page, limit, total, totalPages: Math.ceil(total / limit) || 1, data: rows });
+});
+
+app.post("/api/subscription/checkout", requireAuth, async (req: Request, res: Response) => {
+  if (req.user!.enterpriseOwnerId) {
+    res.status(403).json({
+      success: false,
+      message: "Enterprise team members cannot manage billing. Contact your Enterprise subscription holder.",
+    });
+    return;
+  }
+  const schema = z.object({
+    planId: z.enum(["starter", "pro", "enterprise"]),
+    interval: z.enum(["monthly", "annual"]).default("monthly"),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: "Invalid checkout parameters" });
     return;
   }
 
-  const today = new Date().toISOString().split("T")[0];
-  if (currentUser.lastSolvedDate !== today) {
-    currentUser.dailyProblemsSolved = 0;
-    currentUser.lastSolvedDate = today;
+  try {
+    const frontendUrl =
+      (typeof req.headers.origin === "string" && req.headers.origin) ||
+      process.env.FRONTEND_URL ||
+      "http://localhost:3001";
+    const session = await createCheckoutSession({
+      userId: req.user!.id,
+      planId: parsed.data.planId,
+      interval: parsed.data.interval,
+      successUrl: `${frontendUrl}/dashboard?checkout=success`,
+      cancelUrl: `${frontendUrl}/dashboard?checkout=canceled`,
+    });
+    res.json({ success: true, ...session });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
   }
+});
 
-  const currentPlan = SUBSCRIPTION_PLANS.find((p) => p.id === currentUser.subscriptionTier) || SUBSCRIPTION_PLANS[0];
-  const isUnlimited = currentPlan.limits.dailyDsaProblemLimit === "unlimited";
-  const dailyLimit = isUnlimited ? 999999 : (currentPlan.limits.dailyDsaProblemLimit as number);
-
-  if (!isUnlimited && currentUser.dailyProblemsSolved >= dailyLimit) {
+// Upgrade or Downgrade Subscription Plan (Normal Users & Enterprise Holders)
+app.post("/api/subscription/change-plan", requireAuth, async (req: Request, res: Response) => {
+  if (req.user!.enterpriseOwnerId) {
     res.status(403).json({
       success: false,
-      message: "Daily problem limit reached for Free Tier",
-      modalConfig: MODAL_CONFIG.limitReachedModal,
+      message: "Enterprise team members cannot change plans on their own.",
+    });
+    return;
+  }
+  const schema = z.object({
+    planId: z.enum(["free", "starter", "pro", "enterprise"]),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: "Invalid planId" });
+    return;
+  }
+
+  const targetTier = parsed.data.planId;
+  if (targetTier !== "free" && TIER_RANK[targetTier] > TIER_RANK[req.user!.subscriptionTier]) {
+    res.status(402).json({
+      success: false,
+      requiresCheckout: true,
+      message: "Upgrading to a paid plan requires Stripe Checkout payment.",
     });
     return;
   }
 
-  currentUser.dailyProblemsSolved += 1;
-  currentUser.xp += 25; // +25 XP per problem
+  await query(
+    `UPDATE users SET subscription_tier = $1, is_trial_active = FALSE, trial_ends_at = NULL WHERE id = $2`,
+    [targetTier, req.user!.id]
+  );
 
   res.json({
     success: true,
-    dailyProblemsSolved: currentUser.dailyProblemsSolved,
-    remainingToday: isUnlimited ? "unlimited" : Math.max(0, dailyLimit - currentUser.dailyProblemsSolved),
-    xp: currentUser.xp,
+    subscriptionTier: targetTier,
+    message:
+      targetTier === "free"
+        ? "Plan downgraded to Free Explorer. Any Enterprise team seats under your account have lost Enterprise access."
+        : `Subscription updated to ${targetTier.toUpperCase()}.`,
   });
 });
 
-// ================= 4. AUTHENTICATION & PROFILE API =================
-
-// POST /api/auth/login
-app.post("/api/auth/login", (req: Request, res: Response) => {
-  const { email, password } = req.body;
-  const cleanEmail = (email || "").trim().toLowerCase();
-  const cleanPass = (password || "").trim();
-
-  if ((cleanEmail === "student@astra.edu" || cleanEmail === "student") && cleanPass === "student123") {
-    currentUser = { ...DEFAULT_STUDENT };
-    res.json({ success: true, user: currentUser });
+// Enterprise Team Management (Create & Remove Sub-Users under Enterprise Seat Limit)
+app.get("/api/enterprise/team", requireAuth, async (req: Request, res: Response) => {
+  if (req.user!.enterpriseOwnerId || req.user!.subscriptionTier !== "enterprise") {
+    res.status(403).json({
+      success: false,
+      message: "Active Enterprise subscription holder account required.",
+    });
     return;
   }
 
-  if ((cleanEmail === "admin@astra.edu" || cleanEmail === "admin") && cleanPass === "admin123") {
-    currentUser = { ...DEFAULT_ADMIN };
-    res.json({ success: true, user: currentUser });
+  const [planRes, membersRes, enrolledRes] = await Promise.all([
+    query(`SELECT limits FROM subscription_plans WHERE id = 'enterprise' LIMIT 1`),
+    query(
+      `SELECT id, name, email, avatar, xp, streak, status, created_at AS "createdAt"
+       FROM users WHERE enterprise_owner_id = $1 ORDER BY created_at DESC`,
+      [req.user!.id]
+    ),
+    query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [req.user!.id]),
+  ]);
+
+  const maxSeats = Number(planRes.rows[0]?.limits?.maxTeamSeats || 50);
+  res.json({
+    success: true,
+    maxSeats,
+    usedSeats: membersRes.rows.length,
+    members: membersRes.rows,
+    ownerEnrolledCourseIds: enrolledRes.rows.map((r) => r.course_id),
+  });
+});
+
+app.post("/api/enterprise/team", requireAuth, async (req: Request, res: Response) => {
+  if (req.user!.enterpriseOwnerId || req.user!.subscriptionTier !== "enterprise") {
+    res.status(403).json({
+      success: false,
+      message: "Only an active Enterprise subscription holder can create team members.",
+    });
     return;
   }
 
-  if (cleanEmail && cleanPass) {
-    const role = cleanEmail.includes("admin") ? "admin" : "student";
-    currentUser = {
-      id: `usr-${Date.now()}`,
-      email: cleanEmail,
-      name: cleanEmail.split("@")[0].charAt(0).toUpperCase() + cleanEmail.split("@")[0].slice(1),
-      role,
-      avatar: cleanEmail.substring(0, 2).toUpperCase(),
-      title: role === "admin" ? "Platform Administrator" : "Astra Academy Student",
-      xp: 100,
-      streak: 1,
-      enrolledCourseIds: [],
-      completedLessonIds: [],
-      subscriptionTier: role === "admin" ? "enterprise" : "free",
-      isTrialActive: false,
-      dailyProblemsSolved: 0,
+  const schema = z.object({
+    name: z.string().min(2),
+    email: z.string().email(),
+    password: z.string().min(6),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: "Name, valid email, and password (6+ chars) are required." });
+    return;
+  }
+
+  const [planRes, countRes] = await Promise.all([
+    query(`SELECT limits FROM subscription_plans WHERE id = 'enterprise' LIMIT 1`),
+    query(`SELECT COUNT(*)::int AS count FROM users WHERE enterprise_owner_id = $1`, [req.user!.id]),
+  ]);
+  const maxSeats = Number(planRes.rows[0]?.limits?.maxTeamSeats || 50);
+  const usedSeats = countRes.rows[0].count;
+
+  if (usedSeats >= maxSeats) {
+    res.status(403).json({
+      success: false,
+      message: `Enterprise seat limit reached (${usedSeats}/${maxSeats}). Remove an existing member to free a seat.`,
+    });
+    return;
+  }
+
+  const email = parsed.data.email.trim().toLowerCase();
+  const existing = await query(`SELECT id FROM users WHERE email = $1`, [email]);
+  if ((existing.rowCount ?? 0) > 0) {
+    res.status(409).json({ success: false, message: "An account with this email already exists." });
+    return;
+  }
+
+  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+  const avatar = parsed.data.name
+    .split(" ")
+    .map((p) => p[0])
+    .join("")
+    .toUpperCase()
+    .slice(0, 2);
+
+  const inserted = await query(
+    `INSERT INTO users (email, password_hash, name, avatar, title, role_id, subscription_tier, is_trial_active, enterprise_owner_id)
+     VALUES ($1,$2,$3,$4,'Enterprise Team Member','student','free',FALSE,$5)
+     RETURNING id, name, email, avatar, created_at AS "createdAt"`,
+    [email, passwordHash, parsed.data.name.trim(), avatar || "TM", req.user!.id]
+  );
+
+  res.status(201).json({ success: true, member: inserted.rows[0] });
+});
+
+app.delete("/api/enterprise/team/:memberId", requireAuth, async (req: Request, res: Response) => {
+  if (req.user!.enterpriseOwnerId || req.user!.subscriptionTier !== "enterprise") {
+    res.status(403).json({ success: false, message: "Enterprise subscription holder required." });
+    return;
+  }
+  await query(
+    `UPDATE users SET enterprise_owner_id = NULL, subscription_tier = 'free' WHERE id = $1 AND enterprise_owner_id = $2`,
+    [req.params.memberId, req.user!.id]
+  );
+  res.json({ success: true, message: "Team member removed and seat freed." });
+});
+
+// Admin Stripe Sync & Plan Price/Metadata Control (no manual Stripe dashboard config needed)
+app.post("/api/admin/stripe/sync-plans", requireAuth, requireRole("admin"), async (_req: Request, res: Response) => {
+  try {
+    const pushed = await syncPlansToStripe();
+    res.json({ success: true, synced: pushed });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post("/api/admin/stripe/pull-plans", requireAuth, requireRole("admin"), async (_req: Request, res: Response) => {
+  try {
+    const pulled = await syncPlansFromStripe();
+    res.json({ success: true, updatedPlans: pulled });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.patch("/api/admin/plans/:id", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
+  try {
+    const updated = await updatePlanAndSyncStripe(String(req.params.id), req.body);
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+// ================= 5. COURSES (PAGINATED + STRICT DB-LEVEL PREVIEW LOCKING) =================
+app.get("/api/courses", async (req: Request, res: Response) => {
+  const { page, limit, offset } = parsePagination(req, 9);
+  const { category, level, q, sort } = req.query;
+
+  const conditions: string[] = ["is_published = TRUE"];
+  const params: any[] = [];
+
+  if (category && typeof category === "string" && category !== "all") {
+    params.push(category);
+    conditions.push(`category = $${params.length}`);
+  }
+  if (level && typeof level === "string" && level !== "all") {
+    params.push(level);
+    conditions.push(`LOWER(level) = LOWER($${params.length})`);
+  }
+  if (q && typeof q === "string" && q.trim()) {
+    params.push(`%${q.trim()}%`);
+    conditions.push(`(title ILIKE $${params.length} OR tagline ILIKE $${params.length} OR description ILIKE $${params.length})`);
+  }
+
+  let orderBy = "students_count DESC, rating DESC";
+  if (sort === "rating") orderBy = "rating DESC, reviews_count DESC";
+  if (sort === "newest") orderBy = "created_at DESC";
+
+  const whereSql = conditions.join(" AND ");
+  params.push(limit, offset);
+
+  const { rows } = await query(
+    `SELECT id, slug, title, tagline, description, category, category_label AS "categoryLabel",
+            level, duration, lessons_count AS "lessonsCount", students_count AS "studentsCount",
+            rating::float, reviews_count AS "reviewsCount", (price_cents / 100.0)::float AS price,
+            required_tier AS "requiredTier", featured, bestseller, banner_gradient AS "bannerGradient",
+            thumbnail_url AS "thumbnailUrl", instructor, skills,
+            COUNT(*) OVER()::int AS total_count
+     FROM courses
+     WHERE ${whereSql}
+     ORDER BY ${orderBy}
+     LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params
+  );
+
+  const total = rows[0]?.total_count || 0;
+  res.json({
+    success: true,
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit) || 1,
+    data: rows,
+  });
+});
+
+// Course Outline ONLY — NEVER joins lesson_contents so locked data is never fetched from DB
+app.get("/api/courses/:id", optionalAuth, async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const courseRes = await query(
+    `SELECT id, slug, title, tagline, description, category, category_label AS "categoryLabel",
+            level, duration, lessons_count AS "lessonsCount", students_count AS "studentsCount",
+            rating::float, reviews_count AS "reviewsCount", (price_cents / 100.0)::float AS price,
+            required_tier AS "requiredTier", featured, bestseller, banner_gradient AS "bannerGradient",
+            thumbnail_url AS "thumbnailUrl", instructor, skills
+     FROM courses WHERE (id = $1 OR slug = $1) AND is_published = TRUE LIMIT 1`,
+    [id]
+  );
+
+  const course = courseRes.rows[0];
+  if (!course) {
+    res.status(404).json({ success: false, message: "Course not found" });
+    return;
+  }
+
+  const modulesRes = await query(
+    `SELECT id, title, duration, sort_order AS "sortOrder",
+            is_free_preview AS "isFreePreview", required_tier AS "requiredTier"
+     FROM course_modules WHERE course_id = $1 ORDER BY sort_order ASC`,
+    [course.id]
+  );
+
+  const lessonsRes = await query(
+    `SELECT id, module_id AS "moduleId", title, duration, lesson_type AS type,
+            sort_order AS "sortOrder", is_free_preview AS "isFreePreview", required_tier AS "requiredTier"
+     FROM course_lessons WHERE course_id = $1 ORDER BY sort_order ASC`,
+    [course.id]
+  );
+
+  const modules = modulesRes.rows.map((m) => {
+    const modLessons = lessonsRes.rows
+      .filter((l) => l.moduleId === m.id)
+      .map((l) => {
+        const isFree = Boolean(l.isFreePreview || m.isFreePreview);
+        const unlocked = isFree || hasTierAccess(req.user, l.requiredTier as SubscriptionTier);
+        return {
+          ...l,
+          isLocked: !unlocked,
+        };
+      });
+    return {
+      ...m,
+      isLocked: !(Boolean(m.isFreePreview) || hasTierAccess(req.user, m.requiredTier as SubscriptionTier)),
+      lessons: modLessons,
     };
-    res.json({ success: true, user: currentUser });
+  });
+
+  res.json({ success: true, data: { ...course, modules } });
+});
+
+// Strict Lesson Content Gate — queries lesson_contents ONLY if preview or subscribed
+app.get("/api/courses/:id/lessons/:lessonId", optionalAuth, async (req: Request, res: Response) => {
+  const { id, lessonId } = req.params;
+  const metaRes = await query(
+    `SELECT l.id, l.title, l.duration, l.lesson_type AS type, l.is_free_preview AS "lessonPreview",
+            l.required_tier AS "lessonTier", m.is_free_preview AS "modulePreview",
+            m.required_tier AS "moduleTier", c.id AS "courseId", c.price_cents AS "priceCents"
+     FROM course_lessons l
+     JOIN course_modules m ON m.id = l.module_id
+     JOIN courses c ON c.id = l.course_id
+     WHERE (c.id = $1 OR c.slug = $1) AND l.id = $2
+     LIMIT 1`,
+    [id, lessonId]
+  );
+
+  const meta = metaRes.rows[0];
+  if (!meta) {
+    res.status(404).json({ success: false, message: "Lesson not found" });
     return;
   }
 
-  res.status(401).json({ success: false, message: "Invalid credentials" });
+  const isFreePreview = Boolean(meta.lessonPreview || meta.modulePreview);
+  const requiredTier: SubscriptionTier = meta.lessonTier || meta.moduleTier || "pro";
+  let authorized = isFreePreview || hasTierAccess(req.user, requiredTier);
+
+  if (!authorized && req.user && meta.priceCents === 0) {
+    const enr = await query(`SELECT 1 FROM enrollments WHERE user_id = $1 AND course_id = $2`, [
+      req.user.id,
+      meta.courseId,
+    ]);
+    if ((enr.rowCount ?? 0) > 0) authorized = true;
+  }
+
+  // IMPORTANT: Do NOT query lesson_contents if unauthorized!
+  if (!authorized) {
+    res.status(403).json({
+      success: false,
+      locked: true,
+      reason: req.user ? "subscription_required" : "authentication_required",
+      requiredTier,
+      message: `This lesson requires an active ${requiredTier.toUpperCase()} subscription.`,
+    });
+    return;
+  }
+
+  const contentRes = await query(
+    `SELECT summary, notes, video_url AS "videoUrl", transcript, timestamps,
+            code_snippet AS "codeSnippet", lab_objective AS "labObjective",
+            expected_output AS "expectedOutput", content_blocks AS blocks,
+            quizzes, resources, flashcards
+     FROM lesson_contents WHERE lesson_id = $1 LIMIT 1`,
+    [meta.id]
+  );
+
+  res.json({
+    success: true,
+    locked: false,
+    lesson: {
+      id: meta.id,
+      title: meta.title,
+      duration: meta.duration,
+      type: meta.type,
+      isFreePreview,
+      ...(contentRes.rows[0] || {}),
+    },
+  });
 });
 
-// GET /api/user/profile
-app.get("/api/user/profile", (_req: Request, res: Response) => {
-  res.json({ success: true, user: currentUser });
-});
+// Admin/Instructor configure which modules/lessons are free preview vs locked
+app.patch(
+  "/api/admin/courses/:courseId/preview-config",
+  requireAuth,
+  requireRole("admin", "instructor"),
+  async (req: Request, res: Response) => {
+    const schema = z.object({
+      modules: z
+        .array(
+          z.object({
+            id: z.string(),
+            isFreePreview: z.boolean(),
+            requiredTier: z.enum(["free", "starter", "pro", "enterprise"]).optional(),
+          })
+        )
+        .optional(),
+      lessons: z
+        .array(
+          z.object({
+            id: z.string(),
+            isFreePreview: z.boolean(),
+            requiredTier: z.enum(["free", "starter", "pro", "enterprise"]).optional(),
+          })
+        )
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, message: "Invalid preview configuration payload" });
+      return;
+    }
 
-// POST /api/enroll
-app.post("/api/enroll", (req: Request, res: Response) => {
+    for (const m of parsed.data.modules || []) {
+      await query(
+        `UPDATE course_modules SET is_free_preview = $1, required_tier = COALESCE($2, required_tier)
+         WHERE id = $3 AND course_id = $4`,
+        [m.isFreePreview, m.requiredTier || null, m.id, req.params.courseId]
+      );
+    }
+
+    for (const l of parsed.data.lessons || []) {
+      await query(
+        `UPDATE course_lessons SET is_free_preview = $1, required_tier = COALESCE($2, required_tier)
+         WHERE id = $3 AND course_id = $4`,
+        [l.isFreePreview, l.requiredTier || null, l.id, req.params.courseId]
+      );
+    }
+
+    res.json({ success: true, message: "Course preview & lock settings updated" });
+  }
+);
+
+app.post("/api/enroll", requireAuth, async (req: Request, res: Response) => {
   const { courseId } = req.body;
   if (!courseId) {
     res.status(400).json({ success: false, message: "courseId is required" });
     return;
   }
 
-  if (!currentUser.enrolledCourseIds.includes(courseId)) {
-    currentUser.enrolledCourseIds.push(courseId);
-    currentUser.xp += 50;
+  // Enterprise sub-users CANNOT enroll in courses on their own
+  if (req.user!.enterpriseOwnerId) {
+    res.status(403).json({
+      success: false,
+      message:
+        "Enterprise team members cannot enroll in courses on their own. Only your Enterprise subscription holder can enroll in courses.",
+    });
+    return;
   }
 
+  const [courseRes, planRes, enrollCountRes, alreadyRes] = await Promise.all([
+    query(`SELECT id, required_tier FROM courses WHERE id = $1 LIMIT 1`, [courseId]),
+    query(`SELECT limits FROM subscription_plans WHERE id = $1 LIMIT 1`, [req.user!.subscriptionTier]),
+    query(`SELECT COUNT(*)::int AS count FROM enrollments WHERE user_id = $1`, [req.user!.id]),
+    query(`SELECT 1 FROM enrollments WHERE user_id = $1 AND course_id = $2`, [req.user!.id, courseId]),
+  ]);
+
+  const course = courseRes.rows[0];
+  if (!course) {
+    res.status(404).json({ success: false, message: "Course not found" });
+    return;
+  }
+
+  const courseTier = (course.required_tier || "free") as SubscriptionTier;
+  if (TIER_RANK[req.user!.subscriptionTier] < TIER_RANK[courseTier]) {
+    res.status(403).json({
+      success: false,
+      message: `This course requires the ${courseTier.toUpperCase()} plan or higher. Please upgrade your subscription.`,
+    });
+    return;
+  }
+
+  const maxCourses = planRes.rows[0]?.limits?.maxCoursesAccess;
+  if (
+    (alreadyRes.rowCount ?? 0) === 0 &&
+    maxCourses !== undefined &&
+    maxCourses !== "unlimited" &&
+    enrollCountRes.rows[0].count >= Number(maxCourses)
+  ) {
+    res.status(403).json({
+      success: false,
+      message: `Your ${req.user!.subscriptionTier.toUpperCase()} plan allows up to ${maxCourses} enrolled courses. Upgrade to unlock more courses.`,
+    });
+    return;
+  }
+
+  await query(`INSERT INTO enrollments (user_id, course_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [
+    req.user!.id,
+    courseId,
+  ]);
+  if ((alreadyRes.rowCount ?? 0) === 0) {
+    await query(`UPDATE users SET xp = xp + 50 WHERE id = $1`, [req.user!.id]);
+  }
+  res.json({ success: true, message: "Enrolled successfully" });
+});
+
+app.post(
+  "/api/courses/:courseId/lessons/:lessonId/complete",
+  requireAuth,
+  async (req: Request, res: Response) => {
+    const { courseId, lessonId } = req.params;
+    const ins = await query(
+      `INSERT INTO lesson_progress (user_id, course_id, lesson_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id`,
+      [req.user!.id, courseId, lessonId]
+    );
+    if ((ins.rowCount ?? 0) > 0) {
+      await query(`UPDATE users SET xp = xp + 100 WHERE id = $1`, [req.user!.id]);
+    }
+    res.json({ success: true, completed: true });
+  }
+);
+
+// ================= 6. DSA SHEETS (PAGINATED + SUBSCRIPTION GATED) =================
+app.get("/api/dsa-sheets", async (_req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT s.id, s.slug, s.name, s.description,
+            COUNT(DISTINCT t.id)::int AS "topicsCount",
+            COUNT(p.id)::int AS "problemsCount"
+     FROM dsa_sheets s
+     LEFT JOIN dsa_topics t ON t.sheet_id = s.id
+     LEFT JOIN dsa_patterns pat ON pat.topic_id = t.id
+     LEFT JOIN dsa_problems p ON p.pattern_id = pat.id
+     GROUP BY s.id
+     ORDER BY s.sort_order ASC`
+  );
+  res.json({ success: true, sheets: rows });
+});
+
+app.get("/api/dsa-sheets/:slug", optionalAuth, async (req: Request, res: Response) => {
+  const { page, limit, offset } = parsePagination(req, 6, 50);
+  const sheetRes = await query(`SELECT * FROM dsa_sheets WHERE slug = $1 LIMIT 1`, [req.params.slug]);
+  const sheet = sheetRes.rows[0];
+  if (!sheet) {
+    res.status(404).json({ success: false, message: "DSA sheet not found" });
+    return;
+  }
+
+  const isPro = hasTierAccess(req.user, "pro");
+
+  const topicsRes = await query(
+    `SELECT *, COUNT(*) OVER()::int AS total_count FROM dsa_topics
+     WHERE sheet_id = $1 ORDER BY sort_order ASC LIMIT $2 OFFSET $3`,
+    [sheet.id, limit, offset]
+  );
+
+  const topicIds = topicsRes.rows.map((t) => t.id);
+  const patternsRes = topicIds.length
+    ? await query(`SELECT * FROM dsa_patterns WHERE topic_id = ANY($1) ORDER BY sort_order ASC`, [topicIds])
+    : { rows: [] };
+  const patternIds = patternsRes.rows.map((p) => p.id);
+  const problemsRes = patternIds.length
+    ? await query(`SELECT * FROM dsa_problems WHERE pattern_id = ANY($1) ORDER BY sort_order ASC`, [patternIds])
+    : { rows: [] };
+
+  const topics = topicsRes.rows.map((t) => ({
+    ...t,
+    patterns: patternsRes.rows
+      .filter((p) => p.topic_id === t.id)
+      .map((p) => ({
+        ...p,
+        problems: problemsRes.rows
+          .filter((pr) => pr.pattern_id === p.id)
+          .map((pr) => {
+            const locked = Boolean(pr.is_pro_only && !isPro);
+            return {
+              id: pr.id,
+              title: pr.title,
+              difficulty: pr.difficulty,
+              reference: pr.reference,
+              leetcodeUrl: pr.leetcode_url,
+              gfgUrl: pr.gfg_url,
+              companies: pr.companies,
+              isLocked: locked,
+              // Never send protected hints/videoUrl if locked
+              hints: locked ? ["Upgrade to Astra Pro to reveal hints & editorial"] : pr.hints,
+              videoUrl: locked ? null : pr.video_url,
+            };
+          }),
+      })),
+  }));
+
+  const total = topicsRes.rows[0]?.total_count || 0;
   res.json({
     success: true,
-    message: "Enrolled successfully",
-    enrolledCourseIds: currentUser.enrolledCourseIds,
-    xp: currentUser.xp,
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit) || 1,
+    sheet: { ...sheet, topics },
   });
 });
 
-// ================= 5. CONTESTS & ARENA API =================
-app.get("/api/contests", (_req: Request, res: Response) => {
+app.post("/api/dsa-sheets/solve", requireAuth, async (req: Request, res: Response) => {
+  const { problemId } = req.body;
+  if (!problemId) {
+    res.status(400).json({ success: false, message: "problemId is required" });
+    return;
+  }
+
+  const planRes = await query(`SELECT limits FROM subscription_plans WHERE id = $1`, [req.user!.subscriptionTier]);
+  const limits = planRes.rows[0]?.limits || { dailyDsaProblemLimit: 5 };
+  const isUnlimited = limits.dailyDsaProblemLimit === "unlimited" || req.user!.role === "admin";
+
+  const uRes = await query(`SELECT daily_problems_solved, last_solved_date, xp FROM users WHERE id = $1`, [req.user!.id]);
+  const today = new Date().toISOString().split("T")[0];
+  let solvedToday = uRes.rows[0]?.last_solved_date?.toISOString?.().startsWith(today)
+    ? uRes.rows[0].daily_problems_solved
+    : 0;
+
+  if (!isUnlimited && solvedToday >= Number(limits.dailyDsaProblemLimit || 5)) {
+    res.status(403).json({ success: false, reason: "limit_reached", message: "Daily DSA problem limit reached" });
+    return;
+  }
+
+  await query(
+    `INSERT INTO user_dsa_progress (user_id, problem_id, is_solved, solved_at)
+     VALUES ($1, $2, TRUE, NOW())
+     ON CONFLICT (user_id, problem_id) DO UPDATE SET is_solved = TRUE, solved_at = NOW()`,
+    [req.user!.id, problemId]
+  );
+
+  solvedToday += 1;
+  const upd = await query(
+    `UPDATE users SET daily_problems_solved = $1, last_solved_date = CURRENT_DATE, xp = xp + 25 WHERE id = $2 RETURNING xp`,
+    [solvedToday, req.user!.id]
+  );
+
   res.json({
     success: true,
-    data: [
-      {
-        id: "quiz-langgraph-state",
-        title: "LangGraph Cyclic State Memory Checkpoints",
-        category: "AI & MULTI-AGENT",
-        difficulty: "ARCHITECT",
-        xp: 250,
-        timer: "3 min",
-        solvedCount: 1420,
-        acceptanceRate: "64.2%",
-      },
-      {
-        id: "bench-react19-actions",
-        title: "React 19 Server Action Optimistic State Mutation",
-        category: "FULL-STACK & REACT 19",
-        difficulty: "INTERMEDIATE",
-        xp: 180,
-        timer: "4 min",
-        solvedCount: 2180,
-        acceptanceRate: "78.5%",
-      },
-      {
-        id: "quiz-rust-async",
-        title: "Zero-Cost Rust Tokio Concurrency & Memory Safety",
-        category: "RUST & SYSTEMS",
-        difficulty: "ARCHITECT",
-        xp: 220,
-        timer: "5 min",
-        solvedCount: 940,
-        acceptanceRate: "52.8%",
-      },
-      {
-        id: "bench-k8s-operator",
-        title: "Cloud-Native Kubernetes Operator Custom Resource Loop",
-        category: "CLOUD & DEVOPS",
-        difficulty: "ARCHITECT",
-        xp: 160,
-        timer: "3 min",
-        solvedCount: 1850,
-        acceptanceRate: "71.4%",
-      },
-    ],
+    dailyProblemsSolved: solvedToday,
+    remainingToday: isUnlimited ? "unlimited" : Math.max(0, Number(limits.dailyDsaProblemLimit) - solvedToday),
+    xp: upd.rows[0].xp,
   });
 });
 
-// Start Express Server
+// ================= 7. CONTESTS, ARENA, NOTES, CERTIFICATES & ADMIN =================
+app.get("/api/contests", async (req: Request, res: Response) => {
+  const { page, limit, offset } = parsePagination(req, 6);
+  const { category, difficulty, q } = req.query;
+
+  const conds = ["is_published = TRUE"];
+  const params: any[] = [];
+  if (category && typeof category === "string" && category !== "all") {
+    params.push(category);
+    conds.push(`category = $${params.length}`);
+  }
+  if (difficulty && typeof difficulty === "string" && difficulty !== "all") {
+    params.push(difficulty);
+    conds.push(`difficulty = $${params.length}`);
+  }
+  if (q && typeof q === "string" && q.trim()) {
+    params.push(`%${q.trim()}%`);
+    conds.push(`(title ILIKE $${params.length} OR question ILIKE $${params.length})`);
+  }
+
+  params.push(limit, offset);
+  const { rows } = await query(
+    `SELECT id, title, category, category_label AS "categoryLabel", difficulty,
+            challenge_type AS type, points, time_limit_sec AS "timeLimitSec",
+            solved_count AS "solvedCount", acceptance_rate AS "acceptanceRate",
+            question, options, tags, icon_type AS "iconType", badge_config AS "badgeConfig",
+            action_style AS "actionStyle", COUNT(*) OVER()::int AS total_count
+     FROM arena_challenges
+     WHERE ${conds.join(" AND ")}
+     ORDER BY solved_count DESC
+     LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params
+  );
+
+  const total = rows[0]?.total_count || 0;
+  res.json({ success: true, page, limit, total, totalPages: Math.ceil(total / limit) || 1, data: rows });
+});
+
+app.get("/api/contests/leaderboard", async (_req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT id, name, avatar, title, xp, streak
+     FROM users WHERE status = 'active'
+     ORDER BY xp DESC LIMIT 20`
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.get("/api/notes", requireAuth, async (req: Request, res: Response) => {
+  const { page, limit, offset } = parsePagination(req, 12);
+  const { rows } = await query(
+    `SELECT *, COUNT(*) OVER()::int AS total_count FROM user_notes
+     WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+    [req.user!.id, limit, offset]
+  );
+  const total = rows[0]?.total_count || 0;
+  res.json({ success: true, page, limit, total, totalPages: Math.ceil(total / limit) || 1, data: rows });
+});
+
+app.post("/api/notes", requireAuth, async (req: Request, res: Response) => {
+  const { courseId, courseTitle, lessonId, lessonTitle, noteText, snippet, language, folder, tags } = req.body;
+  if (!lessonTitle || !noteText) {
+    res.status(400).json({ success: false, message: "lessonTitle and noteText are required" });
+    return;
+  }
+  const inserted = await query(
+    `INSERT INTO user_notes (user_id, course_id, course_title, lesson_id, lesson_title, note_text, snippet, language, folder, tags)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING *`,
+    [req.user!.id, courseId || null, courseTitle || "General", lessonId || null, lessonTitle, noteText, snippet || null, language || "TypeScript", folder || "Architecture", JSON.stringify(tags || [])]
+  );
+  res.status(201).json({ success: true, data: inserted.rows[0] });
+});
+
+app.get("/api/certificates/verify/:credentialId", async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT credential_id AS "credentialId", course_id AS "courseId", course_title AS "courseTitle",
+            student_name AS "studentName", instructor_name AS "instructorName", skills, issued_at AS "issueDate"
+     FROM certificates WHERE LOWER(credential_id) = LOWER($1) LIMIT 1`,
+    [req.params.credentialId]
+  );
+  if (rows.length === 0) {
+    res.status(404).json({ success: false, message: "Certificate credential not found" });
+    return;
+  }
+  res.json({ success: true, data: rows[0] });
+});
+
+app.get("/api/admin/students", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
+  const { page, limit, offset } = parsePagination(req, 15);
+  const { rows } = await query(
+    `SELECT id, email, name, avatar, title, role_id AS role, subscription_tier AS tier,
+            xp, streak, status, stripe_customer_id AS "stripeCustomerId", created_at AS "createdAt",
+            COUNT(*) OVER()::int AS total_count
+     FROM users ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
+    [limit, offset]
+  );
+  const total = rows[0]?.total_count || 0;
+  res.json({ success: true, page, limit, total, totalPages: Math.ceil(total / limit) || 1, data: rows });
+});
+
+app.post("/api/newsletter/subscribe", async (req: Request, res: Response) => {
+  const parsed = z.object({ email: z.string().email() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: "Valid email required" });
+    return;
+  }
+  await query(`INSERT INTO newsletter_subscribers (email) VALUES ($1) ON CONFLICT DO NOTHING`, [
+    parsed.data.email.trim().toLowerCase(),
+  ]);
+  res.json({ success: true, message: "Subscribed to Astra Academy updates" });
+});
+
+app.post("/api/widget/lead", async (req: Request, res: Response) => {
+  const parsed = z.object({ name: z.string().min(1), email: z.string().email(), sourcePage: z.string().optional() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: "Valid name and email required" });
+    return;
+  }
+  await query(`INSERT INTO widget_leads (name, email, source_page) VALUES ($1,$2,$3)`, [
+    parsed.data.name.trim(),
+    parsed.data.email.trim().toLowerCase(),
+    parsed.data.sourcePage || "/",
+  ]);
+  res.status(201).json({ success: true });
+});
+
+// ================= 8. ADDITIONAL DB-BACKED ENDPOINTS =================
+app.get("/api/subscription/modal-config", (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    data: {
+      upgradeModal: {
+        badge: "Subscription Required",
+        title: "Unlock Astra Pro All-Access",
+        subtitle: "To access this masterclass and unlimited algorithmic patterns, activate your 3-day free trial or upgrade to Pro.",
+        priceDisplay: "$39/mo billed annually (Save 20%)",
+        annualDiscountBadge: "SAVE 20%",
+        ctaPrimary: "Start 3-Day Free Trial",
+        ctaSecondary: "View Membership Plans",
+        guaranteeNotice: "Cancel anytime with 1 click. Zero commitments.",
+        perks: [
+          { icon: "⚡", text: "Unlimited access to all 50+ engineering masterclasses" },
+          { icon: "🧠", text: "620+ Pattern-Wise DSA Sheet with video solutions & editorials" },
+          { icon: "🏆", text: "Verified cryptographic completion certificates (LinkedIn shareable)" },
+          { icon: "🤖", text: "Interactive Code Sandbox, dynamic SVG diagrams & quiz assessments" },
+          { icon: "⚔️", text: "Live 1v1 Contest Arena & weekly speed hackathons" },
+        ],
+      },
+      limitReachedModal: {
+        title: "Daily Practice Limit Reached",
+        subtitle: "Free tier accounts are limited to 10 DSA problems per day. Upgrade to Pro for unlimited solutions, hints, and video breakdowns.",
+        ctaText: "Unlock Unlimited Practice",
+        perks: [
+          { icon: "🚀", text: "Unlimited daily submissions across all 620+ problems" },
+          { icon: "💡", text: "Instant editorial solutions & video code walkthroughs" },
+          { icon: "📊", text: "Company-specific interview tags (Google, Amazon, Meta, Stripe)" },
+        ],
+      },
+    },
+  });
+});
+
+app.post("/api/subscription/check-access", optionalAuth, async (req: Request, res: Response) => {
+  const { resourceType, resourceId } = req.body;
+  if (req.user?.role === "admin") {
+    res.json({ allowed: true });
+    return;
+  }
+  if (resourceType === "course" && resourceId) {
+    const cRes = await query(`SELECT id, price_cents, required_tier FROM courses WHERE id = $1 OR slug = $1 LIMIT 1`, [resourceId]);
+    const course = cRes.rows[0];
+    if (!course) {
+      res.status(404).json({ allowed: false, message: "Course not found" });
+      return;
+    }
+    if (course.price_cents === 0 || hasTierAccess(req.user, course.required_tier)) {
+      res.json({ allowed: true });
+      return;
+    }
+    res.json({ allowed: false, reason: "subscription_required" });
+    return;
+  }
+  res.json({ allowed: true });
+});
+
+app.post("/api/courses", requireAuth, requireRole("admin", "instructor"), async (req: Request, res: Response, next) => {
+  try {
+    const c = req.body;
+    if (!c?.title) {
+      res.status(400).json({ success: false, message: "Course title is required" });
+      return;
+    }
+    const requestedSlug = (c.slug || c.id || `course-${Date.now()}`).toString().trim();
+    const requestedId = (c.id || requestedSlug).toString().trim();
+    const existingRes = await query(`SELECT id FROM courses WHERE id = $1 OR slug = $2 LIMIT 1`, [
+      requestedId,
+      requestedSlug,
+    ]);
+    const id = existingRes.rows[0]?.id || requestedId;
+    const slug = requestedSlug;
+
+    await query(
+      `INSERT INTO courses (id, slug, title, tagline, description, category, category_label, level, duration, lessons_count, price_cents, required_tier, banner_gradient, thumbnail_url, instructor, skills, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb,$17)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title, tagline = EXCLUDED.tagline, description = EXCLUDED.description,
+         category = EXCLUDED.category, category_label = EXCLUDED.category_label, level = EXCLUDED.level,
+         duration = EXCLUDED.duration, lessons_count = EXCLUDED.lessons_count, thumbnail_url = EXCLUDED.thumbnail_url,
+         skills = EXCLUDED.skills`,
+      [
+        id, slug, c.title, c.tagline || "", c.description || "",
+        c.category || "ai", c.categoryLabel || "AI & Machine Learning", c.level || "Intermediate",
+        c.duration || "10 Hours", c.lessonsCount || 0, Math.round((c.price || 0) * 100),
+        c.requiredTier || "pro", c.bannerGradient || "linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)",
+        c.thumbnailUrl || null, JSON.stringify(c.instructor || { name: req.user!.name, role: "Instructor", avatar: "AA" }),
+        JSON.stringify(c.skills || []), req.user!.id,
+      ]
+    );
+
+    for (let mIdx = 0; mIdx < (c.modules || []).length; mIdx++) {
+      const m = c.modules[mIdx];
+      await query(
+        `INSERT INTO course_modules (id, course_id, title, duration, sort_order, is_free_preview, required_tier)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, duration = EXCLUDED.duration, sort_order = EXCLUDED.sort_order, is_free_preview = EXCLUDED.is_free_preview, required_tier = EXCLUDED.required_tier`,
+        [m.id, id, m.title, m.duration || "1 Hour", mIdx, Boolean(m.isFreePreview ?? mIdx === 0), m.requiredTier || "pro"]
+      );
+      for (let lIdx = 0; lIdx < (m.lessons || []).length; lIdx++) {
+        const l = m.lessons[lIdx];
+        await query(
+          `INSERT INTO course_lessons (id, module_id, course_id, title, duration, lesson_type, sort_order, is_free_preview, required_tier)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+           ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, duration = EXCLUDED.duration, sort_order = EXCLUDED.sort_order, is_free_preview = EXCLUDED.is_free_preview, required_tier = EXCLUDED.required_tier`,
+          [l.id, m.id, id, l.title, l.duration || "15 min", l.type || "video", lIdx, Boolean(l.isFreePreview ?? (mIdx === 0 && lIdx === 0)), l.requiredTier || "pro"]
+        );
+        await query(
+          `INSERT INTO lesson_contents (lesson_id, summary, notes, video_url, code_snippet, content_blocks, quizzes, resources, flashcards)
+           VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb)
+           ON CONFLICT (lesson_id) DO UPDATE SET summary = EXCLUDED.summary, notes = EXCLUDED.notes, video_url = EXCLUDED.video_url, code_snippet = EXCLUDED.code_snippet, content_blocks = EXCLUDED.content_blocks, quizzes = EXCLUDED.quizzes`,
+          [l.id, l.summary || "", l.notes || "", l.videoUrl || null, l.codeSnippet || null, JSON.stringify(l.blocks || []), JSON.stringify(l.quizzes || []), JSON.stringify(l.resources || []), JSON.stringify(l.flashcards || [])]
+        );
+      }
+    }
+    res.status(201).json({ success: true, message: "Course saved to PostgreSQL", data: { ...c, id, slug } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete("/api/courses/:id", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
+  const del = await query(`DELETE FROM courses WHERE id = $1 OR slug = $1 RETURNING id`, [req.params.id]);
+  if ((del.rowCount ?? 0) === 0) {
+    res.status(404).json({ success: false, message: "Course not found" });
+    return;
+  }
+  res.json({ success: true, message: "Course deleted" });
+});
+
+app.delete("/api/enroll/:courseId", requireAuth, async (req: Request, res: Response) => {
+  await query(`DELETE FROM enrollments WHERE user_id = $1 AND course_id = $2`, [req.user!.id, req.params.courseId]);
+  res.json({ success: true });
+});
+
+app.get("/api/courses/:courseId/lessons/:lessonId/discussions", async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT d.id, d.body, d.upvotes, d.parent_id AS "parentId", d.created_at AS "createdAt",
+            u.name AS "authorName", u.avatar AS "authorAvatar", u.role_id AS "authorRole"
+     FROM lesson_discussions d
+     JOIN users u ON u.id = d.user_id
+     WHERE d.course_id = $1 AND d.lesson_id = $2
+     ORDER BY d.created_at DESC LIMIT 50`,
+    [req.params.courseId, req.params.lessonId]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/courses/:courseId/lessons/:lessonId/discussions", requireAuth, async (req: Request, res: Response) => {
+  const { body, parentId } = req.body;
+  if (!body?.trim()) {
+    res.status(400).json({ success: false, message: "Comment body is required" });
+    return;
+  }
+  const ins = await query(
+    `INSERT INTO lesson_discussions (course_id, lesson_id, user_id, parent_id, body)
+     VALUES ($1,$2,$3,$4,$5) RETURNING id, body, upvotes, parent_id AS "parentId", created_at AS "createdAt"`,
+    [req.params.courseId, req.params.lessonId, req.user!.id, parentId || null, body.trim()]
+  );
+  res.status(201).json({ success: true, data: { ...ins.rows[0], authorName: req.user!.name } });
+});
+
+app.get("/api/dsa-sheets/:slug/progress", requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT problem_id AS "problemId", is_solved AS "isSolved", is_bookmarked AS "isBookmarked", personal_note AS "personalNote"
+     FROM user_dsa_progress WHERE user_id = $1`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/dsa-sheets/bookmark", requireAuth, async (req: Request, res: Response) => {
+  const { problemId, isBookmarked } = req.body;
+  if (!problemId) {
+    res.status(400).json({ success: false, message: "problemId required" });
+    return;
+  }
+  await query(
+    `INSERT INTO user_dsa_progress (user_id, problem_id, is_bookmarked)
+     VALUES ($1,$2,$3)
+     ON CONFLICT (user_id, problem_id) DO UPDATE SET is_bookmarked = EXCLUDED.is_bookmarked`,
+    [req.user!.id, problemId, Boolean(isBookmarked)]
+  );
+  res.json({ success: true });
+});
+
+app.put("/api/dsa-sheets/notes/:problemId", requireAuth, async (req: Request, res: Response) => {
+  const { note } = req.body;
+  await query(
+    `INSERT INTO user_dsa_progress (user_id, problem_id, personal_note)
+     VALUES ($1,$2,$3)
+     ON CONFLICT (user_id, problem_id) DO UPDATE SET personal_note = EXCLUDED.personal_note`,
+    [req.user!.id, req.params.problemId, String(note || "")]
+  );
+  res.json({ success: true });
+});
+
+app.post("/api/contests/:id/submit", requireAuth, async (req: Request, res: Response) => {
+  const { selectedIndex } = req.body;
+  const chRes = await query(`SELECT points, correct_index, explanation FROM arena_challenges WHERE id = $1`, [req.params.id]);
+  const ch = chRes.rows[0];
+  if (!ch) {
+    res.status(404).json({ success: false, message: "Challenge not found" });
+    return;
+  }
+  const isCorrect = Number(selectedIndex) === ch.correct_index;
+  const xpAwarded = isCorrect ? ch.points : 0;
+  await query(
+    `INSERT INTO arena_submissions (user_id, challenge_id, selected_index, is_correct, xp_awarded)
+     VALUES ($1,$2,$3,$4,$5)`,
+    [req.user!.id, req.params.id, Number(selectedIndex), isCorrect, xpAwarded]
+  );
+  if (isCorrect) {
+    await query(`UPDATE users SET xp = xp + $1 WHERE id = $2`, [xpAwarded, req.user!.id]);
+    await query(`UPDATE arena_challenges SET solved_count = solved_count + 1 WHERE id = $1`, [req.params.id]);
+  }
+  res.json({ success: true, isCorrect, correctIndex: ch.correct_index, explanation: ch.explanation, xpAwarded });
+});
+
+app.post("/api/contests/:id/bookmark", requireAuth, async (req: Request, res: Response) => {
+  const exists = await query(`SELECT 1 FROM arena_bookmarks WHERE user_id = $1 AND challenge_id = $2`, [req.user!.id, req.params.id]);
+  if ((exists.rowCount ?? 0) > 0) {
+    await query(`DELETE FROM arena_bookmarks WHERE user_id = $1 AND challenge_id = $2`, [req.user!.id, req.params.id]);
+    res.json({ success: true, bookmarked: false });
+  } else {
+    await query(`INSERT INTO arena_bookmarks (user_id, challenge_id) VALUES ($1,$2)`, [req.user!.id, req.params.id]);
+    res.json({ success: true, bookmarked: true });
+  }
+});
+
+app.get("/api/contests/user-state", requireAuth, async (req: Request, res: Response) => {
+  const [solved, bookmarked] = await Promise.all([
+    query(`SELECT DISTINCT challenge_id FROM arena_submissions WHERE user_id = $1 AND is_correct = TRUE`, [req.user!.id]),
+    query(`SELECT challenge_id FROM arena_bookmarks WHERE user_id = $1`, [req.user!.id]),
+  ]);
+  res.json({
+    success: true,
+    solvedChallengeIds: solved.rows.map((r) => r.challenge_id),
+    bookmarkedIds: bookmarked.rows.map((r) => r.challenge_id),
+  });
+});
+
+app.get("/api/hackathons", async (_req: Request, res: Response) => {
+  const { rows } = await query(`SELECT * FROM hackathons ORDER BY starts_at ASC`);
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/hackathons/:id/register", requireAuth, async (req: Request, res: Response) => {
+  await query(
+    `INSERT INTO hackathon_registrations (hackathon_id, user_id, team_name) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+    [req.params.id, req.user!.id, req.body?.teamName || null]
+  );
+  res.json({ success: true, message: "Registered for hackathon" });
+});
+
+app.patch("/api/notes/:id", requireAuth, async (req: Request, res: Response) => {
+  const { noteText, snippet, language, folder, tags } = req.body;
+  const upd = await query(
+    `UPDATE user_notes
+     SET note_text = COALESCE($1, note_text),
+         snippet = COALESCE($2, snippet),
+         language = COALESCE($3, language),
+         folder = COALESCE($4, folder),
+         tags = COALESCE($5::jsonb, tags)
+     WHERE id = $6 AND user_id = $7 RETURNING *`,
+    [noteText ?? null, snippet ?? null, language ?? null, folder ?? null, tags ? JSON.stringify(tags) : null, req.params.id, req.user!.id]
+  );
+  res.json({ success: true, data: upd.rows[0] });
+});
+
+app.delete("/api/notes/:id", requireAuth, async (req: Request, res: Response) => {
+  await query(`DELETE FROM user_notes WHERE id = $1 AND user_id = $2`, [req.params.id, req.user!.id]);
+  res.json({ success: true });
+});
+
+app.get("/api/flashcards", requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT id, course_id AS "courseId", category, front, back, mastered, created_at AS "createdAt"
+     FROM user_flashcards WHERE user_id = $1 ORDER BY created_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/flashcards", requireAuth, async (req: Request, res: Response) => {
+  const { courseId, category, front, back } = req.body;
+  if (!front || !back) {
+    res.status(400).json({ success: false, message: "front and back are required" });
+    return;
+  }
+  const ins = await query(
+    `INSERT INTO user_flashcards (user_id, course_id, category, front, back)
+     VALUES ($1,$2,$3,$4,$5) RETURNING id, course_id AS "courseId", category, front, back, mastered`,
+    [req.user!.id, courseId || null, category || "General", front, back]
+  );
+  res.status(201).json({ success: true, data: ins.rows[0] });
+});
+
+app.patch("/api/flashcards/:id", requireAuth, async (req: Request, res: Response) => {
+  const upd = await query(
+    `UPDATE user_flashcards SET mastered = NOT mastered WHERE id = $1 AND user_id = $2 RETURNING id, mastered`,
+    [req.params.id, req.user!.id]
+  );
+  res.json({ success: true, data: upd.rows[0] });
+});
+
+app.get("/api/certificates", requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT id, credential_id AS "credentialId", course_id AS "courseId", course_title AS "courseTitle",
+            student_name AS "studentName", instructor_name AS "instructorName", skills, issued_at AS "issueDate"
+     FROM certificates WHERE user_id = $1 ORDER BY issued_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/certificates/claim", requireAuth, async (req: Request, res: Response) => {
+  const { courseId } = req.body;
+  const existing = await query(`SELECT * FROM certificates WHERE user_id = $1 AND course_id = $2`, [req.user!.id, courseId]);
+  if ((existing.rowCount ?? 0) > 0) {
+    res.json({ success: true, data: existing.rows[0] });
+    return;
+  }
+  const courseRes = await query(`SELECT title, instructor, skills FROM courses WHERE id = $1`, [courseId]);
+  const c = courseRes.rows[0];
+  const credId = `ASTRA-CERT-${Math.floor(1000 + Math.random() * 9000)}-2026`;
+  const ins = await query(
+    `INSERT INTO certificates (credential_id, user_id, course_id, course_title, student_name, instructor_name, skills)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING *`,
+    [credId, req.user!.id, courseId, c?.title || "Astra Masterclass", req.user!.name, c?.instructor?.name || "Dr. Sarah Chen", JSON.stringify(c?.skills || [])]
+  );
+  res.status(201).json({ success: true, data: ins.rows[0] });
+});
+
+app.get("/api/admin/templates", requireAuth, requireRole("admin", "instructor"), async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT t.*, (f.template_id IS NOT NULL) AS "isFavorite"
+     FROM course_templates t
+     LEFT JOIN user_favorite_templates f ON f.template_id = t.id AND f.user_id = $1
+     WHERE t.is_active = TRUE ORDER BY t.created_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/admin/templates/:id/favorite", requireAuth, requireRole("admin", "instructor"), async (req: Request, res: Response) => {
+  const exists = await query(`SELECT 1 FROM user_favorite_templates WHERE user_id = $1 AND template_id = $2`, [req.user!.id, req.params.id]);
+  if ((exists.rowCount ?? 0) > 0) {
+    await query(`DELETE FROM user_favorite_templates WHERE user_id = $1 AND template_id = $2`, [req.user!.id, req.params.id]);
+    res.json({ success: true, isFavorite: false });
+  } else {
+    await query(`INSERT INTO user_favorite_templates (user_id, template_id) VALUES ($1,$2)`, [req.user!.id, req.params.id]);
+    res.json({ success: true, isFavorite: true });
+  }
+});
+
+app.post("/api/subscription/sync", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await syncUserSubscriptionFromStripe(req.user!.id);
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Failed to sync with Stripe. Please contact Admin.",
+    });
+  }
+});
+
+app.post("/api/admin/students/:id/sync-stripe", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
+  try {
+    const result = await syncUserSubscriptionFromStripe(String(req.params.id));
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Failed to sync student Stripe subscription.",
+    });
+  }
+});
+
+app.patch("/api/admin/students/:id", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
+  const { subscriptionTier, status, roleId } = req.body;
+  const upd = await query(
+    `UPDATE users
+     SET subscription_tier = COALESCE($1, subscription_tier),
+         status = COALESCE($2, status),
+         role_id = COALESCE($3, role_id)
+     WHERE id = $4
+     RETURNING id, email, name, role_id AS role, subscription_tier AS tier, status`,
+    [subscriptionTier || null, status || null, roleId || null, req.params.id]
+  );
+  res.json({ success: true, data: upd.rows[0] });
+});
+
+app.get("/api/achievements", optionalAuth, async (req: Request, res: Response) => {
+  const userId = req.user?.id || null;
+  const { rows } = await query(
+    `SELECT a.id, a.title, a.description, a.icon, a.category, a.xp_reward AS "xpReward",
+            a.milestone_target AS "milestoneTarget", a.badge_tier AS "badgeTier",
+            ua.unlocked_at AS "unlockedAt", (ua.achievement_id IS NOT NULL) AS unlocked
+     FROM achievements a
+     LEFT JOIN user_achievements ua ON ua.achievement_id = a.id AND ua.user_id = $1
+     ORDER BY a.sort_order ASC`,
+    [userId]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.use((err: any, _req: Request, res: Response, _next: any) => {
+  console.error("Unhandled API Error:", err?.message || err);
+  res.status(err?.status || 500).json({
+    success: false,
+    message: err?.message || "Internal server error",
+  });
+});
+
 app.listen(PORT, () => {
-  console.log(`🚀 Astra Academy Node.js API running at http://localhost:${PORT}`);
-  console.log(`📡 Ready for AWS ALB / App Runner / ECS deployment`);
+  console.log(`🚀 Astra Academy API running at http://localhost:${PORT}`);
 });

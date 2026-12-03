@@ -31,18 +31,34 @@ const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
 // ================= 1. SECURITY & RATE LIMITING =================
-app.use(helmet());
 app.use(
-  cors({
-    origin: [
-      process.env.FRONTEND_URL || "http://localhost:3000",
-      "http://localhost:3000",
-      "http://localhost:5173",
-      "http://127.0.0.1:3000",
-    ],
-    credentials: true,
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
   })
 );
+const allowedOrigins = new Set([
+  process.env.FRONTEND_URL || "http://localhost:3000",
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "http://localhost:5173",
+  "http://127.0.0.1:3000",
+  "http://127.0.0.1:3001",
+]);
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error(`CORS blocked for origin: ${origin}`));
+      }
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+app.options("*", cors());
 app.use(cookieParser());
 
 const globalLimiter = rateLimit({
@@ -882,6 +898,400 @@ app.post("/api/widget/lead", async (req: Request, res: Response) => {
     parsed.data.sourcePage || "/",
   ]);
   res.status(201).json({ success: true });
+});
+
+// ================= 8. ADDITIONAL DB-BACKED ENDPOINTS =================
+app.get("/api/subscription/modal-config", (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    data: {
+      upgradeModal: {
+        badge: "Subscription Required",
+        title: "Unlock Astra Pro All-Access",
+        subtitle: "To access this masterclass and unlimited algorithmic patterns, activate your 3-day free trial or upgrade to Pro.",
+        priceDisplay: "$39/mo billed annually (Save 20%)",
+        annualDiscountBadge: "SAVE 20%",
+        ctaPrimary: "Start 3-Day Free Trial",
+        ctaSecondary: "View Membership Plans",
+        guaranteeNotice: "Cancel anytime with 1 click. Zero commitments.",
+        perks: [
+          { icon: "⚡", text: "Unlimited access to all 50+ engineering masterclasses" },
+          { icon: "🧠", text: "620+ Pattern-Wise DSA Sheet with video solutions & editorials" },
+          { icon: "🏆", text: "Verified cryptographic completion certificates (LinkedIn shareable)" },
+          { icon: "🤖", text: "Interactive Code Sandbox, dynamic SVG diagrams & quiz assessments" },
+          { icon: "⚔️", text: "Live 1v1 Contest Arena & weekly speed hackathons" },
+        ],
+      },
+      limitReachedModal: {
+        title: "Daily Practice Limit Reached",
+        subtitle: "Free tier accounts are limited to 10 DSA problems per day. Upgrade to Pro for unlimited solutions, hints, and video breakdowns.",
+        ctaText: "Unlock Unlimited Practice",
+        perks: [
+          { icon: "🚀", text: "Unlimited daily submissions across all 620+ problems" },
+          { icon: "💡", text: "Instant editorial solutions & video code walkthroughs" },
+          { icon: "📊", text: "Company-specific interview tags (Google, Amazon, Meta, Stripe)" },
+        ],
+      },
+    },
+  });
+});
+
+app.post("/api/subscription/check-access", optionalAuth, async (req: Request, res: Response) => {
+  const { resourceType, resourceId } = req.body;
+  if (req.user?.role === "admin") {
+    res.json({ allowed: true });
+    return;
+  }
+  if (resourceType === "course" && resourceId) {
+    const cRes = await query(`SELECT id, price_cents, required_tier FROM courses WHERE id = $1 OR slug = $1 LIMIT 1`, [resourceId]);
+    const course = cRes.rows[0];
+    if (!course) {
+      res.status(404).json({ allowed: false, message: "Course not found" });
+      return;
+    }
+    if (course.price_cents === 0 || hasTierAccess(req.user, course.required_tier)) {
+      res.json({ allowed: true });
+      return;
+    }
+    res.json({ allowed: false, reason: "subscription_required" });
+    return;
+  }
+  res.json({ allowed: true });
+});
+
+app.post("/api/courses", requireAuth, requireRole("admin", "instructor"), async (req: Request, res: Response, next) => {
+  try {
+    const c = req.body;
+    if (!c?.title) {
+      res.status(400).json({ success: false, message: "Course title is required" });
+      return;
+    }
+    const requestedSlug = (c.slug || c.id || `course-${Date.now()}`).toString().trim();
+    const requestedId = (c.id || requestedSlug).toString().trim();
+    const existingRes = await query(`SELECT id FROM courses WHERE id = $1 OR slug = $2 LIMIT 1`, [
+      requestedId,
+      requestedSlug,
+    ]);
+    const id = existingRes.rows[0]?.id || requestedId;
+    const slug = requestedSlug;
+
+    await query(
+      `INSERT INTO courses (id, slug, title, tagline, description, category, category_label, level, duration, lessons_count, price_cents, required_tier, banner_gradient, thumbnail_url, instructor, skills, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb,$17)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title, tagline = EXCLUDED.tagline, description = EXCLUDED.description,
+         category = EXCLUDED.category, category_label = EXCLUDED.category_label, level = EXCLUDED.level,
+         duration = EXCLUDED.duration, lessons_count = EXCLUDED.lessons_count, thumbnail_url = EXCLUDED.thumbnail_url,
+         skills = EXCLUDED.skills`,
+      [
+        id, slug, c.title, c.tagline || "", c.description || "",
+        c.category || "ai", c.categoryLabel || "AI & Machine Learning", c.level || "Intermediate",
+        c.duration || "10 Hours", c.lessonsCount || 0, Math.round((c.price || 0) * 100),
+        c.requiredTier || "pro", c.bannerGradient || "linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)",
+        c.thumbnailUrl || null, JSON.stringify(c.instructor || { name: req.user!.name, role: "Instructor", avatar: "AA" }),
+        JSON.stringify(c.skills || []), req.user!.id,
+      ]
+    );
+
+    for (let mIdx = 0; mIdx < (c.modules || []).length; mIdx++) {
+      const m = c.modules[mIdx];
+      await query(
+        `INSERT INTO course_modules (id, course_id, title, duration, sort_order, is_free_preview, required_tier)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, duration = EXCLUDED.duration, sort_order = EXCLUDED.sort_order, is_free_preview = EXCLUDED.is_free_preview, required_tier = EXCLUDED.required_tier`,
+        [m.id, id, m.title, m.duration || "1 Hour", mIdx, Boolean(m.isFreePreview ?? mIdx === 0), m.requiredTier || "pro"]
+      );
+      for (let lIdx = 0; lIdx < (m.lessons || []).length; lIdx++) {
+        const l = m.lessons[lIdx];
+        await query(
+          `INSERT INTO course_lessons (id, module_id, course_id, title, duration, lesson_type, sort_order, is_free_preview, required_tier)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+           ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, duration = EXCLUDED.duration, sort_order = EXCLUDED.sort_order, is_free_preview = EXCLUDED.is_free_preview, required_tier = EXCLUDED.required_tier`,
+          [l.id, m.id, id, l.title, l.duration || "15 min", l.type || "video", lIdx, Boolean(l.isFreePreview ?? (mIdx === 0 && lIdx === 0)), l.requiredTier || "pro"]
+        );
+        await query(
+          `INSERT INTO lesson_contents (lesson_id, summary, notes, video_url, code_snippet, content_blocks, quizzes, resources, flashcards)
+           VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb)
+           ON CONFLICT (lesson_id) DO UPDATE SET summary = EXCLUDED.summary, notes = EXCLUDED.notes, video_url = EXCLUDED.video_url, code_snippet = EXCLUDED.code_snippet, content_blocks = EXCLUDED.content_blocks, quizzes = EXCLUDED.quizzes`,
+          [l.id, l.summary || "", l.notes || "", l.videoUrl || null, l.codeSnippet || null, JSON.stringify(l.blocks || []), JSON.stringify(l.quizzes || []), JSON.stringify(l.resources || []), JSON.stringify(l.flashcards || [])]
+        );
+      }
+    }
+    res.status(201).json({ success: true, message: "Course saved to PostgreSQL", data: { ...c, id, slug } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete("/api/courses/:id", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
+  const del = await query(`DELETE FROM courses WHERE id = $1 OR slug = $1 RETURNING id`, [req.params.id]);
+  if ((del.rowCount ?? 0) === 0) {
+    res.status(404).json({ success: false, message: "Course not found" });
+    return;
+  }
+  res.json({ success: true, message: "Course deleted" });
+});
+
+app.delete("/api/enroll/:courseId", requireAuth, async (req: Request, res: Response) => {
+  await query(`DELETE FROM enrollments WHERE user_id = $1 AND course_id = $2`, [req.user!.id, req.params.courseId]);
+  res.json({ success: true });
+});
+
+app.get("/api/courses/:courseId/lessons/:lessonId/discussions", async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT d.id, d.body, d.upvotes, d.parent_id AS "parentId", d.created_at AS "createdAt",
+            u.name AS "authorName", u.avatar AS "authorAvatar", u.role_id AS "authorRole"
+     FROM lesson_discussions d
+     JOIN users u ON u.id = d.user_id
+     WHERE d.course_id = $1 AND d.lesson_id = $2
+     ORDER BY d.created_at DESC LIMIT 50`,
+    [req.params.courseId, req.params.lessonId]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/courses/:courseId/lessons/:lessonId/discussions", requireAuth, async (req: Request, res: Response) => {
+  const { body, parentId } = req.body;
+  if (!body?.trim()) {
+    res.status(400).json({ success: false, message: "Comment body is required" });
+    return;
+  }
+  const ins = await query(
+    `INSERT INTO lesson_discussions (course_id, lesson_id, user_id, parent_id, body)
+     VALUES ($1,$2,$3,$4,$5) RETURNING id, body, upvotes, parent_id AS "parentId", created_at AS "createdAt"`,
+    [req.params.courseId, req.params.lessonId, req.user!.id, parentId || null, body.trim()]
+  );
+  res.status(201).json({ success: true, data: { ...ins.rows[0], authorName: req.user!.name } });
+});
+
+app.get("/api/dsa-sheets/:slug/progress", requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT problem_id AS "problemId", is_solved AS "isSolved", is_bookmarked AS "isBookmarked", personal_note AS "personalNote"
+     FROM user_dsa_progress WHERE user_id = $1`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/dsa-sheets/bookmark", requireAuth, async (req: Request, res: Response) => {
+  const { problemId, isBookmarked } = req.body;
+  if (!problemId) {
+    res.status(400).json({ success: false, message: "problemId required" });
+    return;
+  }
+  await query(
+    `INSERT INTO user_dsa_progress (user_id, problem_id, is_bookmarked)
+     VALUES ($1,$2,$3)
+     ON CONFLICT (user_id, problem_id) DO UPDATE SET is_bookmarked = EXCLUDED.is_bookmarked`,
+    [req.user!.id, problemId, Boolean(isBookmarked)]
+  );
+  res.json({ success: true });
+});
+
+app.put("/api/dsa-sheets/notes/:problemId", requireAuth, async (req: Request, res: Response) => {
+  const { note } = req.body;
+  await query(
+    `INSERT INTO user_dsa_progress (user_id, problem_id, personal_note)
+     VALUES ($1,$2,$3)
+     ON CONFLICT (user_id, problem_id) DO UPDATE SET personal_note = EXCLUDED.personal_note`,
+    [req.user!.id, req.params.problemId, String(note || "")]
+  );
+  res.json({ success: true });
+});
+
+app.post("/api/contests/:id/submit", requireAuth, async (req: Request, res: Response) => {
+  const { selectedIndex } = req.body;
+  const chRes = await query(`SELECT points, correct_index, explanation FROM arena_challenges WHERE id = $1`, [req.params.id]);
+  const ch = chRes.rows[0];
+  if (!ch) {
+    res.status(404).json({ success: false, message: "Challenge not found" });
+    return;
+  }
+  const isCorrect = Number(selectedIndex) === ch.correct_index;
+  const xpAwarded = isCorrect ? ch.points : 0;
+  await query(
+    `INSERT INTO arena_submissions (user_id, challenge_id, selected_index, is_correct, xp_awarded)
+     VALUES ($1,$2,$3,$4,$5)`,
+    [req.user!.id, req.params.id, Number(selectedIndex), isCorrect, xpAwarded]
+  );
+  if (isCorrect) {
+    await query(`UPDATE users SET xp = xp + $1 WHERE id = $2`, [xpAwarded, req.user!.id]);
+    await query(`UPDATE arena_challenges SET solved_count = solved_count + 1 WHERE id = $1`, [req.params.id]);
+  }
+  res.json({ success: true, isCorrect, correctIndex: ch.correct_index, explanation: ch.explanation, xpAwarded });
+});
+
+app.post("/api/contests/:id/bookmark", requireAuth, async (req: Request, res: Response) => {
+  const exists = await query(`SELECT 1 FROM arena_bookmarks WHERE user_id = $1 AND challenge_id = $2`, [req.user!.id, req.params.id]);
+  if ((exists.rowCount ?? 0) > 0) {
+    await query(`DELETE FROM arena_bookmarks WHERE user_id = $1 AND challenge_id = $2`, [req.user!.id, req.params.id]);
+    res.json({ success: true, bookmarked: false });
+  } else {
+    await query(`INSERT INTO arena_bookmarks (user_id, challenge_id) VALUES ($1,$2)`, [req.user!.id, req.params.id]);
+    res.json({ success: true, bookmarked: true });
+  }
+});
+
+app.get("/api/contests/user-state", requireAuth, async (req: Request, res: Response) => {
+  const [solved, bookmarked] = await Promise.all([
+    query(`SELECT DISTINCT challenge_id FROM arena_submissions WHERE user_id = $1 AND is_correct = TRUE`, [req.user!.id]),
+    query(`SELECT challenge_id FROM arena_bookmarks WHERE user_id = $1`, [req.user!.id]),
+  ]);
+  res.json({
+    success: true,
+    solvedChallengeIds: solved.rows.map((r) => r.challenge_id),
+    bookmarkedIds: bookmarked.rows.map((r) => r.challenge_id),
+  });
+});
+
+app.get("/api/hackathons", async (_req: Request, res: Response) => {
+  const { rows } = await query(`SELECT * FROM hackathons ORDER BY starts_at ASC`);
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/hackathons/:id/register", requireAuth, async (req: Request, res: Response) => {
+  await query(
+    `INSERT INTO hackathon_registrations (hackathon_id, user_id, team_name) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+    [req.params.id, req.user!.id, req.body?.teamName || null]
+  );
+  res.json({ success: true, message: "Registered for hackathon" });
+});
+
+app.patch("/api/notes/:id", requireAuth, async (req: Request, res: Response) => {
+  const { noteText, snippet, language, folder, tags } = req.body;
+  const upd = await query(
+    `UPDATE user_notes
+     SET note_text = COALESCE($1, note_text),
+         snippet = COALESCE($2, snippet),
+         language = COALESCE($3, language),
+         folder = COALESCE($4, folder),
+         tags = COALESCE($5::jsonb, tags)
+     WHERE id = $6 AND user_id = $7 RETURNING *`,
+    [noteText ?? null, snippet ?? null, language ?? null, folder ?? null, tags ? JSON.stringify(tags) : null, req.params.id, req.user!.id]
+  );
+  res.json({ success: true, data: upd.rows[0] });
+});
+
+app.delete("/api/notes/:id", requireAuth, async (req: Request, res: Response) => {
+  await query(`DELETE FROM user_notes WHERE id = $1 AND user_id = $2`, [req.params.id, req.user!.id]);
+  res.json({ success: true });
+});
+
+app.get("/api/flashcards", requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT id, course_id AS "courseId", category, front, back, mastered, created_at AS "createdAt"
+     FROM user_flashcards WHERE user_id = $1 ORDER BY created_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/flashcards", requireAuth, async (req: Request, res: Response) => {
+  const { courseId, category, front, back } = req.body;
+  if (!front || !back) {
+    res.status(400).json({ success: false, message: "front and back are required" });
+    return;
+  }
+  const ins = await query(
+    `INSERT INTO user_flashcards (user_id, course_id, category, front, back)
+     VALUES ($1,$2,$3,$4,$5) RETURNING id, course_id AS "courseId", category, front, back, mastered`,
+    [req.user!.id, courseId || null, category || "General", front, back]
+  );
+  res.status(201).json({ success: true, data: ins.rows[0] });
+});
+
+app.patch("/api/flashcards/:id", requireAuth, async (req: Request, res: Response) => {
+  const upd = await query(
+    `UPDATE user_flashcards SET mastered = NOT mastered WHERE id = $1 AND user_id = $2 RETURNING id, mastered`,
+    [req.params.id, req.user!.id]
+  );
+  res.json({ success: true, data: upd.rows[0] });
+});
+
+app.get("/api/certificates", requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT id, credential_id AS "credentialId", course_id AS "courseId", course_title AS "courseTitle",
+            student_name AS "studentName", instructor_name AS "instructorName", skills, issued_at AS "issueDate"
+     FROM certificates WHERE user_id = $1 ORDER BY issued_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/certificates/claim", requireAuth, async (req: Request, res: Response) => {
+  const { courseId } = req.body;
+  const existing = await query(`SELECT * FROM certificates WHERE user_id = $1 AND course_id = $2`, [req.user!.id, courseId]);
+  if ((existing.rowCount ?? 0) > 0) {
+    res.json({ success: true, data: existing.rows[0] });
+    return;
+  }
+  const courseRes = await query(`SELECT title, instructor, skills FROM courses WHERE id = $1`, [courseId]);
+  const c = courseRes.rows[0];
+  const credId = `ASTRA-CERT-${Math.floor(1000 + Math.random() * 9000)}-2026`;
+  const ins = await query(
+    `INSERT INTO certificates (credential_id, user_id, course_id, course_title, student_name, instructor_name, skills)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING *`,
+    [credId, req.user!.id, courseId, c?.title || "Astra Masterclass", req.user!.name, c?.instructor?.name || "Dr. Sarah Chen", JSON.stringify(c?.skills || [])]
+  );
+  res.status(201).json({ success: true, data: ins.rows[0] });
+});
+
+app.get("/api/admin/templates", requireAuth, requireRole("admin", "instructor"), async (req: Request, res: Response) => {
+  const { rows } = await query(
+    `SELECT t.*, (f.template_id IS NOT NULL) AS "isFavorite"
+     FROM course_templates t
+     LEFT JOIN user_favorite_templates f ON f.template_id = t.id AND f.user_id = $1
+     WHERE t.is_active = TRUE ORDER BY t.created_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.post("/api/admin/templates/:id/favorite", requireAuth, requireRole("admin", "instructor"), async (req: Request, res: Response) => {
+  const exists = await query(`SELECT 1 FROM user_favorite_templates WHERE user_id = $1 AND template_id = $2`, [req.user!.id, req.params.id]);
+  if ((exists.rowCount ?? 0) > 0) {
+    await query(`DELETE FROM user_favorite_templates WHERE user_id = $1 AND template_id = $2`, [req.user!.id, req.params.id]);
+    res.json({ success: true, isFavorite: false });
+  } else {
+    await query(`INSERT INTO user_favorite_templates (user_id, template_id) VALUES ($1,$2)`, [req.user!.id, req.params.id]);
+    res.json({ success: true, isFavorite: true });
+  }
+});
+
+app.patch("/api/admin/students/:id", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
+  const { subscriptionTier, status, roleId } = req.body;
+  const upd = await query(
+    `UPDATE users
+     SET subscription_tier = COALESCE($1, subscription_tier),
+         status = COALESCE($2, status),
+         role_id = COALESCE($3, role_id)
+     WHERE id = $4
+     RETURNING id, email, name, role_id AS role, subscription_tier AS tier, status`,
+    [subscriptionTier || null, status || null, roleId || null, req.params.id]
+  );
+  res.json({ success: true, data: upd.rows[0] });
+});
+
+app.get("/api/achievements", optionalAuth, async (req: Request, res: Response) => {
+  const userId = req.user?.id || null;
+  const { rows } = await query(
+    `SELECT a.id, a.title, a.description, a.icon, a.category, a.xp_reward AS "xpReward",
+            a.milestone_target AS "milestoneTarget", a.badge_tier AS "badgeTier",
+            ua.unlocked_at AS "unlockedAt", (ua.achievement_id IS NOT NULL) AS unlocked
+     FROM achievements a
+     LEFT JOIN user_achievements ua ON ua.achievement_id = a.id AND ua.user_id = $1
+     ORDER BY a.sort_order ASC`,
+    [userId]
+  );
+  res.json({ success: true, data: rows });
+});
+
+app.use((err: any, _req: Request, res: Response, _next: any) => {
+  console.error("Unhandled API Error:", err?.message || err);
+  res.status(err?.status || 500).json({
+    success: false,
+    message: err?.message || "Internal server error",
+  });
 });
 
 app.listen(PORT, () => {

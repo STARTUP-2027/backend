@@ -4,6 +4,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { pool, query } from "./pool.js";
 import { INITIAL_COURSES } from "../data/coursesData.js";
+import { buildFullCoursesCatalog } from "../data/extraCourses.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -425,8 +426,9 @@ export async function runSeed() {
   );
   const adminId = adminRes.rows[0].id;
 
-  // 4. Seed Courses, Modules, Lessons & Separated Lesson Contents
-  for (const c of INITIAL_COURSES) {
+  // 4. Seed 10 Full-Fledged Courses, Modules, Lessons & Separated Lesson Contents
+  const fullCourses = buildFullCoursesCatalog(INITIAL_COURSES);
+  for (const c of fullCourses) {
     const requiredTier = c.price === 0 ? "free" : "pro";
     await query(
       `INSERT INTO courses
@@ -641,6 +643,57 @@ export async function runSeed() {
      ON CONFLICT (credential_id) DO NOTHING`,
     [studentId]
   );
+
+  // 7. Seed sample notes & flashcards for demo student if none exist
+  const noteCount = await query(`SELECT COUNT(*)::int AS c FROM user_notes WHERE user_id = $1`, [studentId]);
+  if (noteCount.rows[0].c === 0) {
+    await query(
+      `INSERT INTO user_notes (user_id, course_id, course_title, lesson_id, lesson_title, note_text, snippet, language, folder, tags)
+       VALUES
+       ($1, 'ai-agents-masterclass', 'Autonomous AI Agents & LLM Systems', 'ai-1-1', 'Introduction to Agentic Architectures vs Traditional LLM Calls', 'Key concept: Autonomous Agent cycle operates in Perception -> Planning -> Tool Dispatch -> Reflection loop.', 'const workflow = new StateGraph(AgentState).addNode("agent", callModel).addNode("tools", toolExecutor);', 'TypeScript', 'Architecture', '["Architecture","LangGraph","AI"]'::jsonb),
+       ($1, 'fullstack-react-nextjs', 'Full-Stack Web Architecture: React 19 & Next.js', 'fs-1-1', 'React 19 Server Components Architecture & Actions', 'Server Actions eliminate manual API handlers and provide zero-bundle RPC invocation directly with optimistic UI updates.', '"use server";\nexport async function updateProfile(formData) { return { ok: true }; }', 'TypeScript', 'React', '["React 19","Server Actions","Full-Stack"]'::jsonb)`,
+      [studentId]
+    );
+  }
+
+  const fcCount = await query(`SELECT COUNT(*)::int AS c FROM user_flashcards WHERE user_id = $1`, [studentId]);
+  if (fcCount.rows[0].c === 0) {
+    await query(
+      `INSERT INTO user_flashcards (user_id, course_id, category, front, back, mastered)
+       VALUES
+       ($1, 'ai-agents-masterclass', 'AI & LangGraph', 'What is the primary difference between a Cyclic Agent Graph and a DAG?', 'A Cyclic Graph allows self-reflection, error retries, and multi-step tool execution loops until the objective is satisfied.', FALSE),
+       ($1, 'fullstack-react-nextjs', 'React 19', 'What is the role of useActionState in React 19?', 'It manages pending status, returned state, and form action dispatch for async server actions.', TRUE)`,
+      [studentId]
+    );
+  }
+
+  // 8. Seed Achievements & Milestones
+  const ACHIEVEMENTS = [
+    { id: "ach-first-enroll", title: "Journey Begins", description: "Enrolled in your first Astra Academy masterclass", icon: "🚀", category: "learning", xp_reward: 50, milestone_target: 1, badge_tier: "bronze", sort_order: 1 },
+    { id: "ach-first-lesson", title: "First Step Mastered", description: "Completed your first interactive lesson", icon: "✅", category: "learning", xp_reward: 100, milestone_target: 1, badge_tier: "bronze", sort_order: 2 },
+    { id: "ach-module-5", title: "Momentum Builder", description: "Completed 5 lessons across masterclasses", icon: "⚡", category: "learning", xp_reward: 200, milestone_target: 5, badge_tier: "silver", sort_order: 3 },
+    { id: "ach-dsa-hunter", title: "Pattern Hunter", description: "Solved 3+ DSA pattern problems", icon: "🧠", category: "dsa", xp_reward: 150, milestone_target: 3, badge_tier: "silver", sort_order: 4 },
+    { id: "ach-arena-victor", title: "Arena Challenger", description: "Solved your first Arena architecture challenge", icon: "⚔️", category: "arena", xp_reward: 150, milestone_target: 1, badge_tier: "silver", sort_order: 5 },
+    { id: "ach-note-architect", title: "Knowledge Architect", description: "Saved 2+ code snippets or revision notes", icon: "📝", category: "notes", xp_reward: 75, milestone_target: 2, badge_tier: "bronze", sort_order: 6 },
+    { id: "ach-streak-14", title: "14-Day Unstoppable", description: "Maintained a 14-day engineering learning streak", icon: "🔥", category: "streak", xp_reward: 300, milestone_target: 14, badge_tier: "gold", sort_order: 7 },
+    { id: "ach-course-grad", title: "Certified Architect", description: "Earned a verified course completion certificate", icon: "🏆", category: "learning", xp_reward: 500, milestone_target: 1, badge_tier: "platinum", sort_order: 8 },
+  ];
+
+  for (const a of ACHIEVEMENTS) {
+    await query(
+      `INSERT INTO achievements (id, title, description, icon, category, xp_reward, milestone_target, badge_tier, sort_order)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description, xp_reward = EXCLUDED.xp_reward`,
+      [a.id, a.title, a.description, a.icon, a.category, a.xp_reward, a.milestone_target, a.badge_tier, a.sort_order]
+    );
+  }
+
+  for (const achId of ["ach-first-enroll", "ach-first-lesson", "ach-note-architect", "ach-streak-14", "ach-course-grad"]) {
+    await query(
+      `INSERT INTO user_achievements (user_id, achievement_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [studentId, achId]
+    );
+  }
 
   console.log("✅ Astra Academy PostgreSQL seed completed successfully.");
 }

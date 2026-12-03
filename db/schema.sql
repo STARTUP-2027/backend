@@ -581,3 +581,28 @@ CREATE TABLE IF NOT EXISTS admin_dashboard_layouts (
   widgets JSONB NOT NULL DEFAULT '[]'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ============================================================================
+-- 7. ACHIEVEMENTS, MILESTONES & BADGES
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS achievements (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT '🏆',
+  category TEXT NOT NULL CHECK (category IN ('learning', 'dsa', 'arena', 'streak', 'notes')),
+  xp_reward INTEGER NOT NULL DEFAULT 50 CHECK (xp_reward >= 0),
+  milestone_target INTEGER NOT NULL DEFAULT 1 CHECK (milestone_target >= 1),
+  badge_tier TEXT NOT NULL DEFAULT 'bronze' CHECK (badge_tier IN ('bronze', 'silver', 'gold', 'platinum')),
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS user_achievements (
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  achievement_id TEXT NOT NULL REFERENCES achievements(id) ON DELETE CASCADE,
+  unlocked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, achievement_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_achievements_user ON user_achievements(user_id, unlocked_at DESC);

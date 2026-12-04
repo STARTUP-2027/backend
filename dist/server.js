@@ -8,8 +8,11 @@ import crypto from "crypto";
 import dotenv from "dotenv";
 import { z } from "zod";
 import { query, checkDbHealth } from "./db/pool.js";
+import { lmsRouter } from "./routes/lms.js";
+import { badgesRouter } from "./routes/badges.js";
 import { optionalAuth, requireAuth, requireRole, signAccessToken, signRefreshToken, hasTierAccess, TIER_RANK, } from "./middleware/auth.js";
 import { syncPlansToStripe, syncPlansFromStripe, updatePlanAndSyncStripe, createCheckoutSession, handleStripeWebhook, syncUserSubscriptionFromStripe, } from "./services/stripeSync.js";
+import { runDsaTests } from "./services/codeRunner.js";
 dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -98,6 +101,7 @@ const registerSchema = z.object({
     email: z.string().email(),
     password: z.string().min(8),
     name: z.string().min(2).max(80),
+    accountType: z.enum(["student", "team"]).optional(),
 });
 app.post("/api/auth/register", authLimiter, async (req, res) => {
     const parsed = registerSchema.safeParse(req.body);
@@ -145,7 +149,7 @@ app.post("/api/auth/login", authLimiter, async (req, res) => {
         cleanEmail = "student@astra.edu";
     if (cleanEmail === "admin")
         cleanEmail = "admin@astra.edu";
-    const userRes = await query(`SELECT id, email, password_hash, name, avatar, title, role_id, subscription_tier, xp, streak, is_trial_active, trial_ends_at, status
+    const userRes = await query(`SELECT id, email, password_hash, name, avatar, title, role_id, subscription_tier, enterprise_owner_id, xp, streak, is_trial_active, trial_ends_at, status
      FROM users WHERE email = $1 LIMIT 1`, [cleanEmail]);
     const user = userRes.rows[0];
     if (!user || !(await bcrypt.compare(parsed.data.password, user.password_hash))) {
@@ -172,7 +176,51 @@ app.post("/api/auth/logout", async (req, res) => {
     }
     res.clearCookie("astra_access_token");
     res.clearCookie("astra_refresh_token");
-    res.json({ success: true, message: "Logged out" });
+    res.json({ success: true });
+});
+// In-memory password reset tokens (15-min TTL)
+const passwordResetTokens = new Map();
+app.post("/api/auth/forgot-password", authLimiter, async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!email || !email.includes("@")) {
+        res.status(400).json({ success: false, message: "Please provide a valid email address" });
+        return;
+    }
+    const userRes = await query(`SELECT id FROM users WHERE email = $1 LIMIT 1`, [email]);
+    let devResetToken;
+    if ((userRes.rowCount ?? 0) > 0) {
+        const token = crypto.randomBytes(24).toString("hex");
+        passwordResetTokens.set(hashToken(token), {
+            userId: userRes.rows[0].id,
+            expiresAt: Date.now() + 15 * 60 * 1000,
+        });
+        if (process.env.NODE_ENV !== "production") {
+            devResetToken = token;
+        }
+    }
+    res.json({
+        success: true,
+        message: "If an account exists for that email, a password reset link has been sent.",
+        ...(devResetToken ? { devResetToken } : {}),
+    });
+});
+app.post("/api/auth/reset-password", authLimiter, async (req, res) => {
+    const token = String(req.body?.token || "").trim();
+    const password = String(req.body?.password || "");
+    if (!token || password.length < 8) {
+        res.status(400).json({ success: false, message: "Valid reset token and 8+ character password are required" });
+        return;
+    }
+    const record = passwordResetTokens.get(hashToken(token));
+    if (!record || record.expiresAt < Date.now()) {
+        passwordResetTokens.delete(hashToken(token));
+        res.status(400).json({ success: false, message: "Reset link is invalid or has expired" });
+        return;
+    }
+    const passwordHash = await bcrypt.hash(password, 12);
+    await query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [passwordHash, record.userId]);
+    passwordResetTokens.delete(hashToken(token));
+    res.json({ success: true, message: "Password updated successfully. You can now sign in." });
 });
 app.get("/api/user/profile", requireAuth, async (req, res) => {
     const userRes = await query(`SELECT id, email, name, avatar, title, role_id AS role, subscription_tier AS "subscriptionTier",
@@ -183,10 +231,11 @@ app.get("/api/user/profile", requireAuth, async (req, res) => {
     let enrolledCourseIds = [];
     if (req.user.enterpriseOwnerId) {
         if (req.user.enterpriseAccessActive) {
-            const ownerEnrolled = await query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [
-                req.user.enterpriseOwnerId,
-            ]);
-            enrolledCourseIds = ownerEnrolled.rows.map((r) => r.course_id);
+            const assigned = await query(`SELECT eca.course_id
+         FROM enterprise_course_assignments eca
+         INNER JOIN enrollments enr ON enr.user_id = eca.owner_id AND enr.course_id = eca.course_id
+         WHERE eca.owner_id = $1 AND eca.member_id = $2`, [req.user.enterpriseOwnerId, req.user.id]);
+            enrolledCourseIds = assigned.rows.map((r) => r.course_id);
         }
         else {
             enrolledCourseIds = [];
@@ -242,6 +291,22 @@ app.get("/api/subscription/plans", async (_req, res) => {
      WHERE is_active = TRUE
      ORDER BY sort_order ASC`);
     res.json({ success: true, data: rows });
+});
+app.patch("/api/admin/subscription-plans/:id", requireAuth, requireRole("admin"), async (req, res) => {
+    const { monthlyPrice, annualMonthlyPrice, limits } = req.body;
+    const monthlyCents = monthlyPrice !== undefined ? Math.max(0, Math.round(Number(monthlyPrice) * 100)) : null;
+    const annualCents = annualMonthlyPrice !== undefined ? Math.max(0, Math.round(Number(annualMonthlyPrice) * 100)) : null;
+    const upd = await query(`UPDATE subscription_plans
+     SET monthly_price_cents = COALESCE($1, monthly_price_cents),
+         annual_monthly_price_cents = COALESCE($2, annual_monthly_price_cents),
+         limits = COALESCE($3::jsonb, limits)
+     WHERE id = $4
+     RETURNING id, name, (monthly_price_cents / 100.0)::float AS "monthlyPrice", (annual_monthly_price_cents / 100.0)::float AS "annualMonthlyPrice", limits`, [monthlyCents, annualCents, limits ? JSON.stringify(limits) : null, String(req.params.id)]);
+    if ((upd.rowCount ?? 0) === 0) {
+        res.status(404).json({ success: false, message: "Plan not found" });
+        return;
+    }
+    res.json({ success: true, data: upd.rows[0] });
 });
 app.get("/api/subscription/status", optionalAuth, async (req, res) => {
     const tier = req.user ? req.user.subscriptionTier : "free";
@@ -361,19 +426,68 @@ app.get("/api/enterprise/team", requireAuth, async (req, res) => {
         });
         return;
     }
-    const [planRes, membersRes, enrolledRes] = await Promise.all([
+    const [planRes, membersRes, enrolledRes, assignRes] = await Promise.all([
         query(`SELECT limits FROM subscription_plans WHERE id = 'enterprise' LIMIT 1`),
         query(`SELECT id, name, email, avatar, xp, streak, status, created_at AS "createdAt"
        FROM users WHERE enterprise_owner_id = $1 ORDER BY created_at DESC`, [req.user.id]),
         query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [req.user.id]),
+        query(`SELECT member_id, course_id FROM enterprise_course_assignments WHERE owner_id = $1`, [req.user.id]),
     ]);
+    const assignMap = new Map();
+    for (const row of assignRes.rows) {
+        const list = assignMap.get(row.member_id) || [];
+        list.push(row.course_id);
+        assignMap.set(row.member_id, list);
+    }
     const maxSeats = Number(planRes.rows[0]?.limits?.maxTeamSeats || 50);
     res.json({
         success: true,
         maxSeats,
         usedSeats: membersRes.rows.length,
-        members: membersRes.rows,
+        members: membersRes.rows.map((m) => ({
+            ...m,
+            assignedCourseIds: assignMap.get(m.id) || [],
+        })),
         ownerEnrolledCourseIds: enrolledRes.rows.map((r) => r.course_id),
+    });
+});
+app.post("/api/enterprise/assign-courses", requireAuth, async (req, res) => {
+    if (req.user.enterpriseOwnerId || req.user.subscriptionTier !== "enterprise") {
+        res.status(403).json({
+            success: false,
+            message: "Only an active Enterprise subscription holder can assign courses to students.",
+        });
+        return;
+    }
+    const schema = z.object({
+        memberId: z.string().uuid(),
+        courseIds: z.array(z.string()),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ success: false, message: "memberId and courseIds[] are required." });
+        return;
+    }
+    const { memberId, courseIds } = parsed.data;
+    const memberCheck = await query(`SELECT id FROM users WHERE id = $1 AND enterprise_owner_id = $2 LIMIT 1`, [memberId, req.user.id]);
+    if ((memberCheck.rowCount ?? 0) === 0) {
+        res.status(404).json({ success: false, message: "Student not found under your Enterprise subscription." });
+        return;
+    }
+    const ownerEnrolled = await query(`SELECT course_id FROM enrollments WHERE user_id = $1`, [req.user.id]);
+    const allowedSet = new Set(ownerEnrolled.rows.map((r) => r.course_id));
+    const validCourseIds = Array.from(new Set(courseIds)).filter((cid) => allowedSet.has(cid));
+    await query(`DELETE FROM enterprise_course_assignments WHERE owner_id = $1 AND member_id = $2`, [
+        req.user.id,
+        memberId,
+    ]);
+    for (const cid of validCourseIds) {
+        await query(`INSERT INTO enterprise_course_assignments (owner_id, member_id, course_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [req.user.id, memberId, cid]);
+    }
+    res.json({
+        success: true,
+        assignedCourseIds: validCourseIds,
+        message: `Assigned ${validCourseIds.length} course(s) to student.`,
     });
 });
 app.post("/api/enterprise/team", requireAuth, async (req, res) => {
@@ -430,6 +544,10 @@ app.delete("/api/enterprise/team/:memberId", requireAuth, async (req, res) => {
         res.status(403).json({ success: false, message: "Enterprise subscription holder required." });
         return;
     }
+    await query(`DELETE FROM enterprise_course_assignments WHERE owner_id = $1 AND member_id = $2`, [
+        req.user.id,
+        req.params.memberId,
+    ]);
     await query(`UPDATE users SET enterprise_owner_id = NULL, subscription_tier = 'free' WHERE id = $1 AND enterprise_owner_id = $2`, [req.params.memberId, req.user.id]);
     res.json({ success: true, message: "Team member removed and seat freed." });
 });
@@ -763,6 +881,53 @@ app.get("/api/dsa-sheets/:slug", optionalAuth, async (req, res) => {
         sheet: { ...sheet, topics },
     });
 });
+app.post("/api/dsa-sheets/run", optionalAuth, async (req, res) => {
+    const schema = z.object({
+        problemId: z.string().min(1),
+        language: z.enum(["javascript", "python", "java", "cpp"]),
+        code: z.string().min(1),
+        mode: z.enum(["run", "submit"]).default("run"),
+        testCases: z.array(z.object({
+            id: z.string(),
+            input: z.any(),
+            expected: z.any(),
+            displayInput: z.string(),
+            displayExpected: z.string(),
+        })),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ success: false, message: "Invalid code execution payload" });
+        return;
+    }
+    const { problemId, language, code, mode, testCases } = parsed.data;
+    const execResult = runDsaTests(language, code, testCases);
+    let autoSolved = false;
+    let newXp;
+    if (mode === "submit" && execResult.allPassed && req.user) {
+        const existing = await query(`SELECT is_solved FROM user_dsa_progress WHERE user_id = $1 AND problem_id = $2 LIMIT 1`, [req.user.id, problemId]);
+        const alreadySolved = Boolean(existing.rows[0]?.is_solved);
+        if (!alreadySolved) {
+            await query(`INSERT INTO user_dsa_progress (user_id, problem_id, is_solved, solved_at)
+         VALUES ($1, $2, TRUE, NOW())
+         ON CONFLICT (user_id, problem_id) DO UPDATE SET is_solved = TRUE, solved_at = NOW()`, [req.user.id, problemId]);
+            const upd = await query(`UPDATE users
+         SET daily_problems_solved = CASE WHEN last_solved_date = CURRENT_DATE THEN daily_problems_solved + 1 ELSE 1 END,
+             last_solved_date = CURRENT_DATE,
+             xp = xp + 25
+         WHERE id = $1
+         RETURNING xp`, [req.user.id]);
+            newXp = upd.rows[0]?.xp;
+        }
+        autoSolved = true;
+    }
+    res.json({
+        success: true,
+        ...execResult,
+        autoSolved,
+        xp: newXp,
+    });
+});
 app.post("/api/dsa-sheets/solve", requireAuth, async (req, res) => {
     const { problemId } = req.body;
     if (!problemId) {
@@ -858,13 +1023,76 @@ app.get("/api/certificates/verify/:credentialId", async (req, res) => {
     res.json({ success: true, data: rows[0] });
 });
 app.get("/api/admin/students", requireAuth, requireRole("admin"), async (req, res) => {
-    const { page, limit, offset } = parsePagination(req, 15);
-    const { rows } = await query(`SELECT id, email, name, avatar, title, role_id AS role, subscription_tier AS tier,
-            xp, streak, status, stripe_customer_id AS "stripeCustomerId", created_at AS "createdAt",
+    const { page, limit, offset } = parsePagination(req, 50);
+    const { rows } = await query(`SELECT u.id, u.email, u.name, u.avatar, u.title, u.role_id AS role, u.subscription_tier AS tier,
+            u.xp, u.streak, u.status, u.stripe_customer_id AS "stripeCustomerId",
+            u.enterprise_owner_id AS "enterpriseOwnerId",
+            u.last_active_at AS "lastActiveAt", u.created_at AS "createdAt",
+            COALESCE((SELECT array_agg(e.course_id) FROM enrollments e WHERE e.user_id = u.id), '{}') AS "enrolledCourseIds",
+            (SELECT COUNT(*)::int FROM certificates c WHERE c.user_id = u.id) AS "certificatesCount",
             COUNT(*) OVER()::int AS total_count
-     FROM users ORDER BY created_at DESC LIMIT $1 OFFSET $2`, [limit, offset]);
+     FROM users u ORDER BY u.created_at DESC LIMIT $1 OFFSET $2`, [limit, offset]);
     const total = rows[0]?.total_count || 0;
     res.json({ success: true, page, limit, total, totalPages: Math.ceil(total / limit) || 1, data: rows });
+});
+app.get("/api/admin/analytics", requireAuth, requireRole("admin"), async (_req, res) => {
+    const [usersRes, tierRes, coursesRes, enrollRes, progressRes, certRes, dsaRes, courseStatsRes] = await Promise.all([
+        query(`SELECT COUNT(*)::int AS count FROM users`),
+        query(`SELECT subscription_tier AS tier, COUNT(*)::int AS count FROM users GROUP BY subscription_tier`),
+        query(`SELECT COUNT(*)::int AS count FROM courses WHERE is_published = TRUE`),
+        query(`SELECT COUNT(*)::int AS count FROM enrollments`),
+        query(`SELECT COUNT(*)::int AS count FROM lesson_progress`),
+        query(`SELECT COUNT(*)::int AS count FROM certificates`),
+        query(`SELECT COUNT(*)::int AS count FROM user_dsa_progress WHERE is_solved = TRUE`),
+        query(`SELECT c.id, c.title, c.category_label AS "categoryLabel",
+              COUNT(DISTINCT e.user_id)::int AS "enrolledCount",
+              COUNT(DISTINCT lp.id)::int AS "completedLessonsCount"
+       FROM courses c
+       LEFT JOIN enrollments e ON e.course_id = c.id
+       LEFT JOIN lesson_progress lp ON lp.course_id = c.id
+       GROUP BY c.id, c.title, c.category_label
+       ORDER BY "enrolledCount" DESC, c.title ASC`),
+    ]);
+    res.json({
+        success: true,
+        data: {
+            totalUsers: usersRes.rows[0]?.count || 0,
+            tierBreakdown: tierRes.rows,
+            totalCourses: coursesRes.rows[0]?.count || 0,
+            totalEnrollments: enrollRes.rows[0]?.count || 0,
+            totalLessonsCompleted: progressRes.rows[0]?.count || 0,
+            totalCertificates: certRes.rows[0]?.count || 0,
+            totalDsaSolved: dsaRes.rows[0]?.count || 0,
+            courseAnalytics: courseStatsRes.rows,
+        },
+    });
+});
+app.get("/api/enterprise/analytics", requireAuth, async (req, res) => {
+    if (req.user.enterpriseOwnerId || req.user.subscriptionTier !== "enterprise") {
+        res.status(403).json({ success: false, message: "Enterprise subscription holder required." });
+        return;
+    }
+    const [planRes, ownerEnrollRes, membersRes] = await Promise.all([
+        query(`SELECT limits FROM subscription_plans WHERE id = 'enterprise' LIMIT 1`),
+        query(`SELECT COUNT(*)::int AS count FROM enrollments WHERE user_id = $1`, [req.user.id]),
+        query(`SELECT u.id, u.name, u.email, u.xp, u.streak,
+              (SELECT COUNT(*)::int FROM enterprise_course_assignments eca WHERE eca.owner_id = $1 AND eca.member_id = u.id) AS "assignedCoursesCount",
+              (SELECT COUNT(*)::int FROM lesson_progress lp WHERE lp.user_id = u.id) AS "completedLessonsCount"
+       FROM users u
+       WHERE u.enterprise_owner_id = $1
+       ORDER BY u.created_at DESC`, [req.user.id]),
+    ]);
+    const maxSeats = Number(planRes.rows[0]?.limits?.maxTeamSeats || 50);
+    res.json({
+        success: true,
+        data: {
+            maxSeats,
+            usedSeats: membersRes.rows.length,
+            ownerEnrolledCourses: ownerEnrollRes.rows[0]?.count || 0,
+            totalTeamLessonsCompleted: membersRes.rows.reduce((a, m) => a + (m.completedLessonsCount || 0), 0),
+            members: membersRes.rows,
+        },
+    });
 });
 app.post("/api/newsletter/subscribe", async (req, res) => {
     const parsed = z.object({ email: z.string().email() }).safeParse(req.body);
@@ -1215,6 +1443,8 @@ app.get("/api/achievements", optionalAuth, async (req, res) => {
      ORDER BY a.sort_order ASC`, [userId]);
     res.json({ success: true, data: rows });
 });
+app.use("/api", lmsRouter);
+app.use("/api", badgesRouter);
 app.use((err, _req, res, _next) => {
     console.error("Unhandled API Error:", err?.message || err);
     res.status(err?.status || 500).json({

@@ -299,6 +299,17 @@ CREATE TABLE IF NOT EXISTS enrollments (
 CREATE INDEX IF NOT EXISTS idx_enrollments_user ON enrollments(user_id);
 CREATE INDEX IF NOT EXISTS idx_enrollments_course ON enrollments(course_id);
 
+CREATE TABLE IF NOT EXISTS enterprise_course_assignments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  member_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (owner_id, member_id, course_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ent_assign_member ON enterprise_course_assignments(member_id);
+
 CREATE TABLE IF NOT EXISTS lesson_progress (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -609,3 +620,121 @@ CREATE TABLE IF NOT EXISTS user_achievements (
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_achievements_user ON user_achievements(user_id, unlocked_at DESC);
+
+-- ============================================================================
+-- 8. CORE LMS EXTENSIONS (Resume Tracking, Deadlines, Learning Paths, Quizzes)
+-- ============================================================================
+
+ALTER TABLE enrollments
+  ADD COLUMN IF NOT EXISTS last_lesson_id TEXT,
+  ADD COLUMN IF NOT EXISTS last_accessed_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE enterprise_course_assignments
+  ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS learning_paths (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  level TEXT NOT NULL DEFAULT 'Intermediate',
+  is_published BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS learning_path_courses (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  path_id TEXT NOT NULL REFERENCES learning_paths(id) ON DELETE CASCADE,
+  course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  order_index INTEGER NOT NULL DEFAULT 0,
+  prerequisite_course_id TEXT REFERENCES courses(id) ON DELETE SET NULL,
+  unlock_rule TEXT NOT NULL DEFAULT 'always' CHECK (unlock_rule IN ('always', 'complete_previous')),
+  UNIQUE (path_id, course_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_lpc_path ON learning_path_courses(path_id, order_index);
+
+CREATE TABLE IF NOT EXISTS lms_quizzes (
+  id TEXT PRIMARY KEY,
+  course_id TEXT REFERENCES courses(id) ON DELETE CASCADE,
+  lesson_id TEXT REFERENCES course_lessons(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  time_limit_minutes INTEGER NOT NULL DEFAULT 20 CHECK (time_limit_minutes > 0),
+  pass_mark_percent INTEGER NOT NULL DEFAULT 70 CHECK (pass_mark_percent BETWEEN 1 AND 100),
+  max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
+  is_published BOOLEAN NOT NULL DEFAULT FALSE,
+  is_final_assessment BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS lms_quiz_questions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  quiz_id TEXT NOT NULL REFERENCES lms_quizzes(id) ON DELETE CASCADE,
+  question_type TEXT NOT NULL DEFAULT 'mcq' CHECK (question_type IN ('mcq', 'multi_select', 'code')),
+  prompt TEXT NOT NULL,
+  options JSONB NOT NULL DEFAULT '[]'::jsonb,
+  correct_answers JSONB NOT NULL DEFAULT '[]'::jsonb,
+  starter_code TEXT,
+  explanation TEXT NOT NULL DEFAULT '',
+  points INTEGER NOT NULL DEFAULT 10 CHECK (points > 0),
+  order_index INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_lms_qq_quiz ON lms_quiz_questions(quiz_id, order_index);
+
+CREATE TABLE IF NOT EXISTS lms_quiz_attempts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  quiz_id TEXT NOT NULL REFERENCES lms_quizzes(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  score_percent INTEGER NOT NULL DEFAULT 0 CHECK (score_percent BETWEEN 0 AND 100),
+  passed BOOLEAN NOT NULL DEFAULT FALSE,
+  answers JSONB NOT NULL DEFAULT '{}'::jsonb,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_lms_qa_user_quiz ON lms_quiz_attempts(user_id, quiz_id, submitted_at DESC);
+
+-- ============================================================================
+-- 9. VERIFIABLE BADGES & OPEN BADGES 3.0 CREDENTIALS
+-- ============================================================================
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS public_badges_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+
+CREATE TABLE IF NOT EXISTS badges (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  image_svg TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '#6366F1',
+  shape TEXT NOT NULL DEFAULT 'shield' CHECK (shape IN ('shield', 'hexagon', 'circle', 'ribbon')),
+  criteria TEXT NOT NULL,
+  skill_tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+  level TEXT NOT NULL DEFAULT 'Intermediate',
+  issuer TEXT NOT NULL DEFAULT 'Astra Academy',
+  validity_days INTEGER,
+  rule_type TEXT NOT NULL DEFAULT 'course_completion'
+    CHECK (rule_type IN ('course_completion', 'path_completion', 'xp_milestone', 'quiz_score', 'streak_days', 'dsa_solved', 'manual')),
+  rule_value TEXT NOT NULL DEFAULT '1',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS issued_credentials (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  credential_id TEXT NOT NULL UNIQUE,
+  badge_id TEXT NOT NULL REFERENCES badges(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_name TEXT NOT NULL,
+  recipient_email TEXT NOT NULL,
+  course_id TEXT,
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ,
+  evidence_url TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+  UNIQUE (badge_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_issued_cred_id ON issued_credentials(credential_id);
+CREATE INDEX IF NOT EXISTS idx_issued_cred_user ON issued_credentials(user_id, issued_at DESC);

@@ -129,7 +129,8 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
     const accessToken = signAccessToken({ userId: user.id, role: user.role_id });
     const refreshToken = signRefreshToken({ userId: user.id });
     await query(`INSERT INTO refresh_tokens (user_id, token_hash, expires_at, ip_address, user_agent)
-     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)`, [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]);
+     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)
+     ON CONFLICT (token_hash) DO NOTHING`, [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]);
     res.cookie("astra_access_token", accessToken, { httpOnly: true, sameSite: "lax", maxAge: 15 * 60 * 1000 });
     res.cookie("astra_refresh_token", refreshToken, { httpOnly: true, sameSite: "lax", maxAge: 7 * 24 * 60 * 60 * 1000 });
     res.status(201).json({ success: true, accessToken, user });
@@ -163,7 +164,8 @@ app.post("/api/auth/login", authLimiter, async (req, res) => {
     const accessToken = signAccessToken({ userId: user.id, role: user.role_id });
     const refreshToken = signRefreshToken({ userId: user.id });
     await query(`INSERT INTO refresh_tokens (user_id, token_hash, expires_at, ip_address, user_agent)
-     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)`, [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]);
+     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)
+     ON CONFLICT (token_hash) DO NOTHING`, [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]);
     res.cookie("astra_access_token", accessToken, { httpOnly: true, sameSite: "lax", maxAge: 15 * 60 * 1000 });
     res.cookie("astra_refresh_token", refreshToken, { httpOnly: true, sameSite: "lax", maxAge: 7 * 24 * 60 * 60 * 1000 });
     const { password_hash: _pw, ...safeUser } = user;

@@ -198,7 +198,7 @@ badgesRouter.get("/badges", optionalAuth, async (req: Request, res: Response) =>
     publicBadgesEnabled = Boolean(userRow.rows[0]?.publicBadgesEnabled ?? true);
 
     const dsaRes = await query(
-      `SELECT COUNT(*)::int AS cnt FROM user_dsa_progress WHERE user_id = $1 AND solved = TRUE`,
+      `SELECT COUNT(*)::int AS cnt FROM user_dsa_progress WHERE user_id = $1 AND is_solved = TRUE`,
       [req.user.id]
     );
     const certRes = await query(

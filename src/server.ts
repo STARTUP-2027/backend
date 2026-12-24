@@ -173,7 +173,8 @@ app.post("/api/auth/register", authLimiter, async (req: Request, res: Response) 
 
   await query(
     `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, ip_address, user_agent)
-     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)`,
+     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)
+     ON CONFLICT (token_hash) DO NOTHING`,
     [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]
   );
 
@@ -219,7 +220,8 @@ app.post("/api/auth/login", authLimiter, async (req: Request, res: Response) => 
 
   await query(
     `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, ip_address, user_agent)
-     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)`,
+     VALUES ($1, $2, NOW() + INTERVAL '7 days', $3, $4)
+     ON CONFLICT (token_hash) DO NOTHING`,
     [user.id, hashToken(refreshToken), req.ip || null, req.headers["user-agent"] || null]
   );
 

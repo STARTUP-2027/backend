@@ -406,27 +406,7 @@ export async function runSeed() {
     );
   }
 
-  // 3. Seed Default Student & Admin Users
-  const studentHash = await bcrypt.hash("student123", 10);
-  const adminHash = await bcrypt.hash("admin123", 10);
-
-  const studentRes = await query<{ id: string }>(
-    `INSERT INTO users (email, password_hash, name, avatar, title, role_id, subscription_tier, xp, streak, daily_problems_solved, is_trial_active, trial_ends_at)
-     VALUES ($1,$2,$3,$4,$5,'student','pro',1450,14,4,TRUE, NOW() + INTERVAL '3 days')
-     ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name
-     RETURNING id`,
-    ["student@astra.edu", studentHash, "Alex Morgan", "AM", "Aspiring AI & Full-Stack Engineer"]
-  );
-  const studentId = studentRes.rows[0].id;
-
-  const adminRes = await query<{ id: string }>(
-    `INSERT INTO users (email, password_hash, name, avatar, title, role_id, subscription_tier, xp, streak, daily_problems_solved, is_trial_active)
-     VALUES ($1,$2,$3,$4,$5,'admin','enterprise',4900,42,0,FALSE)
-     ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name
-     RETURNING id`,
-    ["admin@astra.edu", adminHash, "Dr. Sarah Chen", "SC", "Head of Curriculum & Platform Admin"]
-  );
-  const adminId = adminRes.rows[0].id;
+  const adminId=(await query("select id from users where role_id='admin' and status='active' order by created_at limit 1")).rows[0]?.id??null;
 
   // 4. Seed 6 Full-Fledged Real Courses (DSA, System Design, AI, Java, English, React)
   const fullCourses = buildFullCoursesCatalog(INITIAL_COURSES);
@@ -533,14 +513,6 @@ export async function runSeed() {
     }
   }
 
-  // Enroll student in initial courses
-  for (const cid of ["dsa-mastery", "react-19-modern-architecture", "java-core-spring-boot"]) {
-    await query(
-      `INSERT INTO enrollments (user_id, course_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [studentId, cid]
-    );
-  }
-
   // 5. Seed DSA Sheets from sheetsData.json
   const sheetsPath = path.join(__dirname, "..", "data", "sheetsData.json");
   if (fs.existsSync(sheetsPath)) {
@@ -639,49 +611,12 @@ export async function runSeed() {
     );
   }
 
-  await query(
-    `INSERT INTO hackathons (id, title, description, starts_at, ends_at, prize_pool, difficulty, status, created_by)
-     VALUES ('hack-astra-2026', 'Astra AI Systems Speed Hackathon 2026', 'Build a production multi-agent workflow with deterministic evals in 48 hours.', NOW() + INTERVAL '7 days', NOW() + INTERVAL '9 days', '$5,000 + Enterprise Licenses', 'Advanced', 'upcoming', $1)
-     ON CONFLICT (id) DO NOTHING`,
-    [adminId]
-  );
-
   for (const tpl of COURSE_TEMPLATES) {
     await query(
       `INSERT INTO course_templates (id, title, category, difficulty, duration, lessons_count, description, modules)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
        ON CONFLICT (id) DO NOTHING`,
       [tpl.id, tpl.title, tpl.category, tpl.difficulty, tpl.duration, tpl.lessons_count, tpl.description, JSON.stringify(tpl.modules)]
-    );
-  }
-
-  await query(
-    `INSERT INTO certificates (credential_id, user_id, course_id, course_title, student_name, instructor_name, skills)
-     VALUES ('ASTRA-CERT-8849-2026', $1, 'react-19-modern-architecture', 'React 19 & Modern Frontend Architecture', 'Alex Morgan', 'Maya Lin', '["React 19","Custom Hooks","Server Components","TypeScript"]'::jsonb)
-     ON CONFLICT (credential_id) DO NOTHING`,
-    [studentId]
-  );
-
-  // 7. Seed sample notes & flashcards for demo student if none exist
-  const noteCount = await query(`SELECT COUNT(*)::int AS c FROM user_notes WHERE user_id = $1`, [studentId]);
-  if (noteCount.rows[0].c === 0) {
-    await query(
-      `INSERT INTO user_notes (user_id, course_id, course_title, lesson_id, lesson_title, note_text, snippet, language, folder, tags)
-       VALUES
-       ($1, 'ai-agents-llm-systems', 'AI Engineering, RAG & Autonomous LLM Systems', 'ai-1-1', 'How Transformers Predict Tokens: Self-Attention & KV Cache', 'Key concept: KV caching stores past Key and Value tensors so autoregressive decoding avoids O(N^2) recomputation.', 'function attention(Q, K, V) { /* scaled dot product */ }', 'TypeScript', 'Architecture', '["Transformers","LLM","AI"]'::jsonb),
-       ($1, 'react-19-modern-architecture', 'React 19 & Modern Frontend Architecture', 'react-1-1', 'How React Renders: Virtual DOM, Keys & Fiber Reconciliation', 'Keep render functions pure and use stable IDs as keys for dynamic lists.', 'const [optimistic, addOptimistic] = useOptimistic(state, updateFn);', 'TypeScript', 'React', '["React 19","Fiber","Hooks"]'::jsonb)`,
-      [studentId]
-    );
-  }
-
-  const fcCount = await query(`SELECT COUNT(*)::int AS c FROM user_flashcards WHERE user_id = $1`, [studentId]);
-  if (fcCount.rows[0].c === 0) {
-    await query(
-      `INSERT INTO user_flashcards (user_id, course_id, category, front, back, mastered)
-       VALUES
-       ($1, 'ai-agents-llm-systems', 'AI & Hybrid RAG', 'Why combine dense embeddings with BM25 lexical search?', 'BM25 catches exact keywords, IDs, and acronyms while dense vectors capture semantic meaning.', FALSE),
-       ($1, 'react-19-modern-architecture', 'React 19', 'What is the role of useOptimistic in React 19?', 'It renders an immediate optimistic UI state while an async action is pending and reconciles on completion.', TRUE)`,
-      [studentId]
     );
   }
 
@@ -703,13 +638,6 @@ export async function runSeed() {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
        ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description, xp_reward = EXCLUDED.xp_reward`,
       [a.id, a.title, a.description, a.icon, a.category, a.xp_reward, a.milestone_target, a.badge_tier, a.sort_order]
-    );
-  }
-
-  for (const achId of ["ach-first-enroll", "ach-first-lesson", "ach-note-architect", "ach-streak-14", "ach-course-grad"]) {
-    await query(
-      `INSERT INTO user_achievements (user_id, achievement_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [studentId, achId]
     );
   }
 

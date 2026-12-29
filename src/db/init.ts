@@ -42,14 +42,7 @@ async function main() {
   // Run seed
   await runSeed();
 
-  // Sync plans to Stripe if key is configured
-  if (stripe) {
-    const synced = await syncPlansToStripe();
-    console.log("✅ Synced plans, prices & limits metadata to Stripe:", synced);
-  } else {
-    console.log("⚠️ Stripe key not configured; skipped Stripe sync.");
-  }
-
+  for(const file of ["platform.sql","catalog.sql"])await pool.query(fs.readFileSync(path.join(path.dirname(schemaPath),file),"utf8"));
   await pool.end();
 }
 

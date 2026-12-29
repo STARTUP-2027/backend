@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { query } from "../db/pool.js";
 
-export type RoleId = "visitor" | "student" | "instructor" | "admin";
+export type RoleId = "student" | "admin";
 export type SubscriptionTier = "free" | "starter" | "pro" | "enterprise";
 
 export const TIER_RANK: Record<SubscriptionTier, number> = {
@@ -34,7 +34,8 @@ declare global {
   }
 }
 
-const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || "dev-astra-access-secret-change-me";
+if(!process.env.JWT_ACCESS_SECRET||!process.env.JWT_REFRESH_SECRET)throw Error("JWT configuration missing");
+const ACCESS_SECRET=process.env.JWT_ACCESS_SECRET;
 
 export function signAccessToken(payload: { userId: string; role: RoleId }): string {
   return jwt.sign(payload, ACCESS_SECRET, {
@@ -82,39 +83,10 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
     const row = result.rows[0];
     if (!row || row.status !== "active") return null;
 
-    // Auto-expire trial if past trial_ends_at
-    let tier = row.subscription_tier;
-    let isTrial = row.is_trial_active;
-    if (isTrial && row.trial_ends_at && new Date(row.trial_ends_at) < new Date()) {
-      isTrial = false;
-      tier = "free";
-      await query(
-        `UPDATE users SET is_trial_active = FALSE, subscription_tier = 'free' WHERE id = $1`,
-        [row.id]
-      );
-    }
-
-    let enterpriseOwnerName: string | null = null;
-    let enterpriseAccessActive = false;
-    if (row.enterprise_owner_id) {
-      const ownerRes = await query<{ name: string; subscription_tier: SubscriptionTier; status: string }>(
-        `SELECT name, subscription_tier, status FROM users WHERE id = $1 LIMIT 1`,
-        [row.enterprise_owner_id]
-      );
-      const owner = ownerRes.rows[0];
-      if (owner && owner.status === "active" && owner.subscription_tier === "enterprise") {
-        tier = "enterprise";
-        isTrial = false;
-        enterpriseOwnerName = owner.name;
-        enterpriseAccessActive = true;
-      } else {
-        tier = "free";
-        isTrial = false;
-        enterpriseOwnerName = owner?.name || null;
-        enterpriseAccessActive = false;
-      }
-    }
-
+    if(!["student","admin"].includes(row.role_id))return null;
+    const membership=await query("select 1 from platform_memberships where user_id=$1 and product='learn' and status='active' and until_at>now()",[row.id]);
+    const tier=membership.rowCount||row.role_id==="admin"?"pro":"free";
+    const isTrial=false,enterpriseOwnerName=null,enterpriseAccessActive=false;
     return {
       id: row.id,
       email: row.email,
@@ -124,7 +96,7 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
       isTrialActive: isTrial,
       trialEndsAt: row.trial_ends_at,
       stripeCustomerId: row.stripe_customer_id,
-      enterpriseOwnerId: row.enterprise_owner_id,
+      enterpriseOwnerId:null,
       enterpriseOwnerName,
       enterpriseAccessActive,
     };
@@ -208,5 +180,5 @@ export function hasTierAccess(
   if (requiredTier === "free") return true;
   if (!user) return false;
   if (user.role === "admin") return true;
-  return TIER_RANK[user.subscriptionTier] >= TIER_RANK[requiredTier];
+  return user.subscriptionTier==="pro";
 }

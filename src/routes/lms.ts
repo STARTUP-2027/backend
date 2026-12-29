@@ -1,3 +1,4 @@
+import {paid,lesson,issue} from "./platform.js";
 import { Router, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
@@ -69,7 +70,7 @@ lmsRouter.get("/lms/progress/:courseId", requireAuth, async (req: Request, res: 
   res.json({ success: true, data: progress });
 });
 
-lmsRouter.post("/lms/progress/:courseId/resume", requireAuth, async (req: Request, res: Response) => {
+lmsRouter.post("/lms/progress/:courseId/resume", requireAuth,paid,lesson, async (req: Request, res: Response) => {
   const { lessonId } = req.body;
   if (!lessonId) {
     res.status(400).json({ success: false, message: "lessonId is required" });
@@ -84,7 +85,7 @@ lmsRouter.post("/lms/progress/:courseId/resume", requireAuth, async (req: Reques
   res.json({ success: true });
 });
 
-lmsRouter.post("/lms/progress/:courseId/complete", requireAuth, async (req: Request, res: Response) => {
+lmsRouter.post("/lms/progress/:courseId/complete", requireAuth,paid,lesson, async (req: Request, res: Response) => {
   const { lessonId } = req.body;
   if (!lessonId) {
     res.status(400).json({ success: false, message: "lessonId is required" });
@@ -106,6 +107,7 @@ lmsRouter.post("/lms/progress/:courseId/complete", requireAuth, async (req: Requ
   );
 
   const progress = await computeCourseProgress(req.user!.id, String(req.params.courseId));
+  if(progress.coursePercent===100)await issue(req.user!.id,req.params.courseId);
   res.json({ success: true, data: progress });
 });
 
@@ -157,7 +159,7 @@ lmsRouter.get("/lms/learning-paths", optionalAuth, async (req: Request, res: Res
 });
 
 // 3. QUIZZES & FINAL ASSESSMENT (with 0-question publish guard & auto-certificate)
-lmsRouter.get("/lms/quizzes", optionalAuth, async (_req: Request, res: Response) => {
+lmsRouter.get("/lms/quizzes", optionalAuth, async (req: Request, res: Response) => {
   const { rows } = await query(
     `SELECT q.id, q.course_id AS "courseId", q.lesson_id AS "lessonId", q.title, q.description,
             q.time_limit_minutes AS "timeLimitMinutes", q.pass_mark_percent AS "passMarkPercent",
@@ -166,8 +168,9 @@ lmsRouter.get("/lms/quizzes", optionalAuth, async (_req: Request, res: Response)
             COUNT(qq.id)::int AS "questionCount"
      FROM lms_quizzes q
      LEFT JOIN lms_quiz_questions qq ON qq.quiz_id = q.id
+     WHERE q.is_published OR $1
      GROUP BY q.id
-     ORDER BY q.created_at DESC`
+     ORDER BY q.created_at DESC`,[req.user?.role==="admin"]
   );
   res.json({ success: true, data: rows });
 });
@@ -252,12 +255,12 @@ lmsRouter.patch("/lms/quizzes/:id/publish", requireAuth, requireRole("admin"), a
   res.json({ success: true, data: upd.rows[0] });
 });
 
-lmsRouter.get("/lms/quizzes/:id", requireAuth, async (req: Request, res: Response) => {
+lmsRouter.get("/lms/quizzes/:id", requireAuth,paid, async (req: Request, res: Response) => {
   const quizRes = await query(
     `SELECT id, course_id AS "courseId", lesson_id AS "lessonId", title, description,
             time_limit_minutes AS "timeLimitMinutes", pass_mark_percent AS "passMarkPercent",
             max_attempts AS "maxAttempts", is_published AS "isPublished", is_final_assessment AS "isFinalAssessment"
-     FROM lms_quizzes WHERE id = $1 LIMIT 1`,
+     FROM lms_quizzes WHERE id = $1 AND is_published LIMIT 1`,
     [req.params.id]
   );
   const quiz = quizRes.rows[0];
@@ -289,8 +292,8 @@ lmsRouter.get("/lms/quizzes/:id", requireAuth, async (req: Request, res: Respons
   });
 });
 
-lmsRouter.post("/lms/quizzes/:id/submit", requireAuth, async (req: Request, res: Response) => {
-  const quizRes = await query(`SELECT * FROM lms_quizzes WHERE id = $1 LIMIT 1`, [req.params.id]);
+lmsRouter.post("/lms/quizzes/:id/submit", requireAuth,paid, async (req: Request, res: Response) => {
+  const quizRes = await query(`SELECT * FROM lms_quizzes WHERE id = $1 AND is_published LIMIT 1`, [req.params.id]);
   const quiz = quizRes.rows[0];
   if (!quiz) {
     res.status(404).json({ success: false, message: "Quiz not found" });
@@ -354,46 +357,7 @@ lmsRouter.post("/lms/quizzes/:id/submit", requireAuth, async (req: Request, res:
   let issuedCertificateId: string | null = null;
   let unlockedBadgeId: string | null = null;
 
-  // Auto-issue certificate + badge when Final Assessment is passed
-  if (passed && quiz.is_final_assessment && quiz.course_id) {
-    const courseRes = await query(
-      `SELECT title, instructor_name, skills FROM courses WHERE id = $1 LIMIT 1`,
-      [quiz.course_id]
-    );
-    const course = courseRes.rows[0];
-    if (course) {
-      const credId = `ASTRA-CERT-${crypto.randomBytes(3).toString("hex").toUpperCase()}-2026`;
-      const certInsert = await query(
-        `INSERT INTO certificates (credential_id, user_id, course_id, course_title, student_name, instructor_name, skills)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
-         ON CONFLICT (user_id, course_id) DO UPDATE SET issued_at = NOW()
-         RETURNING credential_id`,
-        [
-          credId,
-          req.user!.id,
-          quiz.course_id,
-          course.title,
-          req.user!.name,
-          course.instructor_name || "Astra Faculty",
-          JSON.stringify(course.skills || []),
-        ]
-      );
-      issuedCertificateId = certInsert.rows[0]?.credential_id || null;
-
-      // Unlock first learning achievement badge if present
-      const achRes = await query(
-        `SELECT id FROM achievements WHERE category = 'learning' ORDER BY sort_order ASC LIMIT 1`
-      );
-      if (achRes.rows[0]?.id) {
-        await query(
-          `INSERT INTO user_achievements (user_id, achievement_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-          [req.user!.id, achRes.rows[0].id]
-        );
-        unlockedBadgeId = achRes.rows[0].id;
-      }
-    }
-  }
-
+  if(passed&&quiz.course_id&&quiz.is_final_assessment)issuedCertificateId=(await issue(req.user!.id,quiz.course_id))?.credential_id||null;
   res.json({
     success: true,
     data: {
@@ -441,88 +405,3 @@ lmsRouter.patch("/lms/courses/:courseId/status", requireAuth, requireRole("admin
 });
 
 // 5. ENTERPRISE: BULK CSV INVITE & TEAM PROGRESS CSV EXPORT
-lmsRouter.post("/enterprise/team/import-csv", requireAuth, async (req: Request, res: Response) => {
-  if (req.user!.subscriptionTier !== "enterprise" || req.user!.enterpriseOwnerId) {
-    res.status(403).json({ success: false, message: "Only an Enterprise subscription holder can import members." });
-    return;
-  }
-  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-  if (rows.length === 0) {
-    res.status(400).json({ success: false, message: "No CSV rows provided" });
-    return;
-  }
-
-  const planRes = await query(`SELECT max_team_seats FROM subscription_plans WHERE id = 'enterprise' LIMIT 1`);
-  const maxSeats = Number(planRes.rows[0]?.max_team_seats || 50);
-
-  const countRes = await query(`SELECT COUNT(*)::int AS cnt FROM users WHERE enterprise_owner_id = $1`, [req.user!.id]);
-  let usedSeats = Number(countRes.rows[0]?.cnt || 0);
-
-  const created: string[] = [];
-  const skipped: Array<{ email: string; reason: string }> = [];
-
-  for (const r of rows) {
-    const email = String(r.email || "").trim().toLowerCase();
-    const name = String(r.name || "").trim();
-    const password = String(r.password || "Welcome@123").trim();
-    if (!email || !name) {
-      skipped.push({ email: email || "(empty)", reason: "Missing name or email" });
-      continue;
-    }
-    if (usedSeats >= maxSeats) {
-      skipped.push({ email, reason: "Seat limit reached" });
-      continue;
-    }
-    const exists = await query(`SELECT id FROM users WHERE email = $1`, [email]);
-    if ((exists.rowCount ?? 0) > 0) {
-      skipped.push({ email, reason: "Email already exists" });
-      continue;
-    }
-    const pwHash = await bcrypt.hash(password.length >= 6 ? password : "Welcome@123", 12);
-    const avatar = name.slice(0, 2).toUpperCase();
-    await query(
-      `INSERT INTO users (email, password_hash, name, avatar, role_id, subscription_tier, enterprise_owner_id)
-       VALUES ($1,$2,$3,$4,'student','enterprise',$5)`,
-      [email, pwHash, name, avatar, req.user!.id]
-    );
-    usedSeats++;
-    created.push(email);
-  }
-
-  res.status(201).json({ success: true, createdCount: created.length, skipped });
-});
-
-lmsRouter.get("/enterprise/analytics/export.csv", requireAuth, async (req: Request, res: Response) => {
-  if (req.user!.subscriptionTier !== "enterprise" || req.user!.enterpriseOwnerId) {
-    res.status(403).json({ success: false, message: "Only an Enterprise subscription holder can export team analytics." });
-    return;
-  }
-
-  const membersRes = await query(
-    `SELECT u.name, u.email, u.xp,
-            COUNT(DISTINCT lp.lesson_id)::int AS "lessonsCompleted",
-            COUNT(DISTINCT CASE WHEN dp.solved THEN dp.problem_id END)::int AS "dsaSolved",
-            COUNT(DISTINCT cert.id)::int AS "certificatesCount",
-            COUNT(DISTINCT eca.course_id)::int AS "assignedCourses"
-     FROM users u
-     LEFT JOIN lesson_progress lp ON lp.user_id = u.id
-     LEFT JOIN user_dsa_progress dp ON dp.user_id = u.id
-     LEFT JOIN certificates cert ON cert.user_id = u.id
-     LEFT JOIN enterprise_course_assignments eca ON eca.member_id = u.id AND eca.owner_id = $1
-     WHERE u.enterprise_owner_id = $1
-     GROUP BY u.id
-     ORDER BY u.xp DESC`,
-    [req.user!.id]
-  );
-
-  const header = "Name,Email,XP,LessonsCompleted,DSASolved,Certificates,AssignedCourses";
-  const lines = membersRes.rows.map(
-    (m) =>
-      `"${String(m.name).replace(/"/g, '""')}","${m.email}",${m.xp},${m.lessonsCompleted},${m.dsaSolved},${m.certificatesCount},${m.assignedCourses}`
-  );
-  const csv = [header, ...lines].join("\n");
-
-  res.setHeader("Content-Type", "text/csv; charset=utf-8");
-  res.setHeader("Content-Disposition", 'attachment; filename="astra-team-progress.csv"');
-  res.send(csv);
-});

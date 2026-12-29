@@ -227,7 +227,7 @@ export async function ensureStripeCustomer(userId: string): Promise<string> {
     email: user.email,
     name: user.name,
     metadata: { astra_user_id: user.id },
-  });
+  },{idempotencyKey:"academy-customer-"+userId});
 
   await query(`UPDATE users SET stripe_customer_id = $1 WHERE id = $2`, [customer.id, user.id]);
   return customer.id;

@@ -1,3 +1,4 @@
+import { judge, judgeLimit, examplesFor } from "./services/judge.js";
 import { practice } from "./routes/practice.js";
 import { platform, paid, lesson, webhook, issue } from "./routes/platform.js";
 import express from "express";
@@ -13,7 +14,6 @@ import { pool, query, checkDbHealth } from "./db/pool.js";
 import { lmsRouter } from "./routes/lms.js";
 import { badgesRouter } from "./routes/badges.js";
 import { optionalAuth, requireAuth, requireRole, signAccessToken, signRefreshToken, hasTierAccess, } from "./middleware/auth.js";
-import { runDsaTests } from "./services/codeRunner.js";
 dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -648,6 +648,7 @@ app.get("/api/dsa-sheets/:slug", optionalAuth, async (req, res) => {
                     gfgUrl: pr.gfg_url,
                     companies: pr.companies,
                     isLocked: locked,
+                    suite: locked ? undefined : examplesFor(pr.id, pr.title),
                     // Never send protected hints/videoUrl if locked
                     hints: locked
                         ? ["Upgrade to Astra Pro to reveal hints & editorial"]
@@ -667,56 +668,7 @@ app.get("/api/dsa-sheets/:slug", optionalAuth, async (req, res) => {
         sheet: { ...sheet, topics },
     });
 });
-app.post("/api/dsa-sheets/run", optionalAuth, async (req, res) => {
-    const schema = z.object({
-        problemId: z.string().min(1),
-        language: z.enum(["javascript", "python", "java", "cpp"]),
-        code: z.string().min(1),
-        mode: z.enum(["run", "submit"]).default("run"),
-        testCases: z.array(z.object({
-            id: z.string(),
-            input: z.any(),
-            expected: z.any(),
-            displayInput: z.string(),
-            displayExpected: z.string(),
-        })),
-    });
-    const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
-        res
-            .status(400)
-            .json({ success: false, message: "Invalid code execution payload" });
-        return;
-    }
-    const { problemId, language, code, mode, testCases } = parsed.data;
-    const execResult = runDsaTests(language, code, testCases);
-    let autoSolved = false;
-    let newXp;
-    if (mode === "submit" && execResult.allPassed && req.user) {
-        const existing = await query(`SELECT is_solved FROM user_dsa_progress WHERE user_id = $1 AND problem_id = $2 LIMIT 1`, [req.user.id, problemId]);
-        const alreadySolved = Boolean(existing.rows[0]?.is_solved);
-        if (!alreadySolved) {
-            await query(`INSERT INTO user_dsa_progress (user_id, problem_id, is_solved, solved_at)
-         VALUES ($1, $2, TRUE, NOW())
-         ON CONFLICT (user_id, problem_id) DO UPDATE SET is_solved = TRUE, solved_at = NOW() WHERE NOT user_dsa_progress.is_solved RETURNING problem_id`, [req.user.id, problemId]);
-            const upd = await query(`UPDATE users
-         SET daily_problems_solved = CASE WHEN last_solved_date = CURRENT_DATE THEN daily_problems_solved + 1 ELSE 1 END,
-             last_solved_date = CURRENT_DATE,
-             xp = xp
-         WHERE id = $1
-         RETURNING xp`, [req.user.id]);
-            newXp = upd.rows[0]?.xp;
-        }
-        autoSolved = true;
-    }
-    res.json({
-        success: true,
-        ...execResult,
-        autoSolved,
-        xp: newXp,
-    });
-});
-app.post("/api/dsa-sheets/solve", requireAuth, async (req, res) => {
+app.post("/api/dsa-sheets/solve", requireAuth, judgeLimit, judge, async (req, res) => {
     const { problemId } = req.body;
     if (!problemId) {
         res.status(400).json({ success: false, message: "problemId is required" });
@@ -749,7 +701,7 @@ app.post("/api/dsa-sheets/solve", requireAuth, async (req, res) => {
      VALUES ($1, $2, TRUE, NOW())
      ON CONFLICT (user_id, problem_id) DO UPDATE SET is_solved = TRUE, solved_at = NOW() WHERE NOT user_dsa_progress.is_solved RETURNING problem_id`, [req.user.id, problemId]);
     if (!solved.rowCount) {
-        res.json({
+        res.json({ ...res.locals.report,
             success: true,
             xp: uRes.rows[0].xp,
             dailyProblemsSolved: solvedToday,
@@ -759,7 +711,7 @@ app.post("/api/dsa-sheets/solve", requireAuth, async (req, res) => {
     solvedToday += 1;
     const upd = await query(`UPDATE users SET daily_problems_solved = $1, last_solved_date = CURRENT_DATE WHERE id = $2 RETURNING xp`, [solvedToday, req.user.id]);
     res.json({
-        success: true,
+        ...res.locals.report, success: true,
         dailyProblemsSolved: solvedToday,
         remainingToday: isUnlimited
             ? "unlimited"
@@ -1227,7 +1179,7 @@ app.patch("/api/notes/:id", requireAuth, async (req, res) => {
          snippet = COALESCE($2, snippet),
          language = COALESCE($3, language),
          folder = COALESCE($4, folder),
-         tags = COALESCE($5::jsonb, tags)
+         tags = COALESCE($5::jsonb, tags), lesson_title=COALESCE($8,lesson_title)
      WHERE id = $6 AND user_id = $7 RETURNING *`, [
         noteText ?? null,
         snippet ?? null,
@@ -1235,7 +1187,7 @@ app.patch("/api/notes/:id", requireAuth, async (req, res) => {
         folder ?? null,
         tags ? JSON.stringify(tags) : null,
         req.params.id,
-        req.user.id,
+        req.user.id, req.body.lessonTitle ?? null,
     ]);
     res.json({ success: true, data: upd.rows[0] });
 });

@@ -171,3 +171,37 @@ practice.post("/duels/:code", requireAuth, paid, async (req, res) => {
   )
   res.json({ success: !!row.rowCount })
 })
+
+practice.get("/admin/arenas",requireAuth,requireRole("admin"),async(_req,res)=>{
+ const {rows}=await query("select id,title,category_label,difficulty,points,question,options,is_published,solved_count from arena_challenges order by created_at desc,title")
+ res.json({items:rows})
+})
+practice.post("/admin/arenas",requireAuth,requireRole("admin"),async(req,res)=>{
+ const parsed=z.union([
+ z.object({id:z.string().min(1),published:z.boolean()}),
+ z.object({title:z.string().trim().min(3).max(160),question:z.string().trim().min(5).max(3000),options:z.array(z.string().trim().min(1).max(500)).length(4).refine(a=>new Set(a).size===4),correct:z.number().int().min(0).max(3),explanation:z.string().trim().min(3).max(2000),category:z.enum(["ai","fullstack","rust","devops","security","database"]),difficulty:z.enum(["Beginner","Intermediate","Advanced","Architect"]),points:z.number().int().min(1).max(1000)})
+ ]).safeParse(req.body)
+ if(!parsed.success){res.status(400).json({message:"Check the challenge fields and enter four distinct choices."});return}
+ const d=parsed.data
+ if("id" in d){
+ const r=await query("update arena_challenges set is_published=$2 where id=$1 returning id",[d.id,d.published])
+ if(!r.rowCount){res.status(404).json({message:"Challenge no longer exists."});return}
+ }else{
+ const labels={ai:"AI",fullstack:"Full stack",rust:"Rust",devops:"DevOps",security:"Security",database:"Database"}
+ await query("insert into arena_challenges (id,title,category,category_label,difficulty,points,question,options,correct_index,explanation,is_published,created_by) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,false,$11)",[randomUUID(),d.title,d.category,labels[d.category],d.difficulty,d.points,d.question,JSON.stringify(d.options),d.correct,d.explanation,req.user!.id])
+ }
+ res.json({success:true})
+})
+
+practice.put("/flashcards/:id",requireAuth,async(req,res)=>{
+ const body=z.object({front:z.string().trim().min(1),back:z.string().trim().min(1),category:z.string().trim().min(1)}).safeParse(req.body)
+ if(!body.success){res.status(400).json({message:"Enter a question, answer and folder."});return}
+ const {front,back,category}=body.data
+ const {rows}=await query("update user_flashcards set front=$1,back=$2,category=$3,updated_at=now() where id=$4 and user_id=$5 returning id,front,back,category,mastered",[front,back,category,req.params.id,req.user!.id])
+ if(!rows.length){res.status(404).json({message:"Card unavailable."});return}
+ res.json({data:rows[0]})
+})
+practice.delete("/flashcards/:id",requireAuth,async(req,res)=>{
+ await query("delete from user_flashcards where id=$1 and user_id=$2",[req.params.id,req.user!.id])
+ res.json({success:true})
+})

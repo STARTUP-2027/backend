@@ -69,107 +69,118 @@ practice.post(
     res.status(result.rowCount ? 200 : 400).json({ success: !!result.rowCount })
   },
 )
-practice.post(
-  "/admin/events",
-  requireAuth,
-  requireRole("admin"),
-  async (req, res) => {
-    const { title, description, start, end } = req.body
-    if (
-      typeof title !== "string" ||
-      !title.trim() ||
-      typeof description !== "string" ||
-      !description.trim() ||
-      !(Date.parse(end) > Math.max(Date.now(), Date.parse(start)))
-    ) {
-      res
-        .status(400)
-        .json({ message: "Provide event details and a valid future end date." })
-      return
-    }
-    await query(
-      "insert into hackathons(id,title,description,starts_at,ends_at,created_by,prize_pool) values($1,$2,$3,$4,$5,$6,'')",
-      [randomUUID(), title, description, start, end, req.user!.id],
-    )
-    res.json({ success: true })
-  },
-)
-practice.get("/events", requireAuth, async (req, res) => {
-  res.json({
-    events: (
-      await query(
-        `select h.id,title,description,starts_at,ends_at,max_participants,count(r.user_id)::int participants,coalesce(bool_or(r.user_id=$1),false) registered from hackathons h left join hackathon_registrations r on h.id=r.hackathon_id group by h.id order by starts_at desc`,
-        [req.user!.id],
-      )
-    ).rows,
-  })
-})
-practice.post("/events/:id", requireAuth, paid, async (req, res) => {
-  const result = await query(
-    `insert into hackathon_registrations(hackathon_id,user_id)
- select id,$2 from hackathons h where h.id=$1 and ends_at>now() and (select count(*) from hackathon_registrations r where r.hackathon_id=h.id)<max_participants on conflict do nothing`,
-    [req.params.id, req.user!.id],
-  )
-  res
-    .status(result.rowCount ? 200 : 409)
-    .json({
-      message: result.rowCount
-        ? "Registered"
-        : "Registration closed or already registered.",
-    })
-})
+import { hackathonEvents } from "./hackathonEvents.js"
+practice.use(hackathonEvents)
+
 practice.post("/duels", requireAuth, paid, async (req, res) => {
-  const code = String(req.body.code || "")
-    .trim()
-    .toUpperCase()
+  const input = z.object({ code: duelCode.optional() }).strict().safeParse(req.body)
+  if (!input.success) {
+    res.status(400).json({ message: "Enter a valid room code." })
+    return
+  }
+  const code = input.data.code
+  const user = req.user!.id
   const result = code
     ? await query(
-        "update battle_rooms set player2_id=$1,status='active' where room_code=$2 and player1_id<>$1 and status='waiting' and created_at>now()-interval '1 hour' returning room_code",
-        [req.user!.id, code],
+        `update battle_rooms b set player2_id=$1, status='active'
+         from arena_challenges c where c.id=b.challenge_id and ${playable}
+         and b.room_code=$2 and b.player1_id<>$1 and b.player2_id is null
+         and b.status='waiting' and b.created_at>now()-interval '1 hour'
+         returning b.room_code`,
+        [user, code],
       )
     : await query(
-        `insert into battle_rooms(room_code,player1_id,challenge_id) select $1,$2,id from arena_challenges where is_published and jsonb_array_length(options)>1 order by random() limit 1 returning room_code`,
-        [randomUUID().slice(0, 8).toUpperCase(), req.user!.id],
+        `insert into battle_rooms(room_code,player1_id,challenge_id)
+         select $1,$2,c.id from arena_challenges c where ${playable}
+         order by random() limit 1 returning room_code`,
+        [randomUUID().replace(/-/g, "").slice(-16).toUpperCase(), user],
       )
+  if (!result.rowCount && code) {
+    // A retry after a lost response must never claim another seat.
+    const existing = await query(
+      `select 1 from battle_rooms where room_code=$1 and $2 in (player1_id,player2_id)
+       and created_at>now()-interval '1 hour'`,
+      [code, user],
+    )
+    if (existing.rowCount) {
+      res.json({ code })
+      return
+    }
+  }
   if (!result.rowCount) {
-    res
-      .status(409)
-      .json({ message: "No open room or published challenge available." })
+    res.status(409).json({ message: code
+      ? "This invite is invalid, full or expired."
+      : "No published quiz is available." })
     return
   }
   res.json({ code: result.rows[0].room_code })
 })
+
+const duelCode = z.string().trim().toUpperCase().regex(/^(?:[A-F0-9]{8}|[A-F0-9]{16})$/)
+const playable = `c.is_published and trim(c.question) <> ''
+  and case when jsonb_typeof(c.options)='array' then
+    jsonb_array_length(c.options)>1
+    and c.correct_index between 0 and jsonb_array_length(c.options)-1
+    and not exists (select 1 from jsonb_array_elements(c.options) as o(value)
+                    where jsonb_typeof(o.value)<>'string' or trim(o.value #>> '{}')='')
+  else false end`
+
 practice.get("/duels/:code", requireAuth, paid, async (req, res) => {
-  const row = (
-    await query(
-      `select b.status,b.winner_id=$1 won,case when b.player1_id=$1 then player1_score else player2_score end score,
- case when status='active' then c.question end question,case when status='active' then c.options end options
- from battle_rooms b join arena_challenges c on c.id=b.challenge_id where room_code=$2 and $1 in (player1_id,player2_id) and b.created_at>now()-interval '1 hour'`,
-      [req.user!.id, req.params.code],
-    )
-  ).rows[0]
-  if (!row) {
-    res.status(404).json({ message: "Room expired." })
+  const code = duelCode.safeParse(req.params.code)
+  if (!code.success) {
+    res.status(400).json({ message: "Invalid room code." })
     return
   }
-  res.json(row)
-})
-practice.post("/duels/:code", requireAuth, paid, async (req, res) => {
-  const idx = req.body.index
-  if (!Number.isInteger(idx) || idx < 0) {
-    res.sendStatus(400)
-    return
-  }
-  const row = await query(
-    `update battle_rooms b set player1_score=case when player1_id=$1 then case when correct_index=$3 then 1 else -1 end else player1_score end,
- player2_score=case when player2_id=$1 then case when correct_index=$3 then 1 else -1 end else player2_score end,
- winner_id=case when correct_index=$3 then $1 else null end,
- status=case when correct_index=$3 or player1_score<>0 or player2_score<>0 then 'finished' else 'active' end
- from arena_challenges c where c.id=b.challenge_id and room_code=$2 and b.status='active' and b.created_at>now()-interval '1 hour' and $3<jsonb_array_length(c.options)
- and ((player1_id=$1 and player1_score=0) or (player2_id=$1 and player2_score=0))`,
-    [req.user!.id, req.params.code, idx],
+  const { rows } = await query(
+    `select b.status,b.winner_id=$1 won,b.created_at+interval '1 hour' as "expiresAt",
+       case when b.player1_id=$1 then b.player1_score else b.player2_score end score,
+       case when b.player1_id=$1 then b.player2_score else b.player1_score end as "otherScore",
+       case when b.player2_id is null then null when b.player1_id=$1 then 'Player 2' else 'Player 1' end opponent,
+       case when b.status<>'waiting' then c.question end question,
+       case when b.status<>'waiting' then c.options end options,
+       case when b.status='finished' then c.correct_index end as "correctIndex",
+       case when b.status='finished' then c.explanation end explanation
+     from battle_rooms b join arena_challenges c on c.id=b.challenge_id
+     where b.room_code=$2 and $1 in (b.player1_id,b.player2_id)
+       and b.created_at>now()-interval '1 hour'
+       and (b.status='waiting' or b.player2_id is not null)
+       and ${playable}`,
+    [req.user!.id, code.data],
   )
-  res.json({ success: !!row.rowCount })
+  if (!rows.length) {
+    res.status(404).json({ message: "Room expired or unavailable." })
+    return
+  }
+  res.set("Cache-Control", "private, no-store").json(rows[0])
+})
+
+practice.post("/duels/:code", requireAuth, paid, async (req, res) => {
+  const code = duelCode.safeParse(req.params.code)
+  const answer = z.object({ index: z.number().int().min(0).max(2147483647) }).strict().safeParse(req.body)
+  if (!code.success || !answer.success) {
+    res.status(400).json({ message: "Invalid room or answer." })
+    return
+  }
+  // PostgreSQL rechecks the seat, score and status after concurrent row updates.
+  const result = await query(
+    `update battle_rooms b set
+       player1_score=case when b.player1_id=$1 then case when c.correct_index=$3 then 1 else -1 end else b.player1_score end,
+       player2_score=case when b.player2_id=$1 then case when c.correct_index=$3 then 1 else -1 end else b.player2_score end,
+       winner_id=case when c.correct_index=$3 then $1::uuid end,
+       status=case when c.correct_index=$3 or b.player1_score<>0 or b.player2_score<>0 then 'finished' else 'active' end,
+       finished_at=case when c.correct_index=$3 or b.player1_score<>0 or b.player2_score<>0 then now() end
+     from arena_challenges c where c.id=b.challenge_id and b.room_code=$2
+       and b.status='active' and b.player2_id is not null and b.player1_id<>b.player2_id
+       and b.created_at>now()-interval '1 hour' and ${playable}
+       and $3::int<jsonb_array_length(c.options)
+       and ((b.player1_id=$1 and b.player1_score=0) or (b.player2_id=$1 and b.player2_score=0))`,
+    [req.user!.id, code.data, answer.data.index],
+  )
+  if (!result.rowCount) {
+    res.status(409).json({ message: "Answer unavailable. Check the latest room state." })
+    return
+  }
+  res.json({ success: true })
 })
 
 practice.get("/admin/arenas",requireAuth,requireRole("admin"),async(_req,res)=>{

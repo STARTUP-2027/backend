@@ -42,7 +42,7 @@ async function main() {
   // Run seed
   await runSeed();
 
-  for(const file of ["platform.sql","catalog.sql"])await pool.query(fs.readFileSync(path.join(path.dirname(schemaPath),file),"utf8"));
+  for(const file of ["platform.sql","catalog.sql","hackathon_play.sql","certificate-issuance.sql","badge_evidence.sql"])await pool.query(fs.readFileSync(path.join(path.dirname(schemaPath),file),"utf8"));
   await pool.end();
 }
 

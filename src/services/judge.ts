@@ -2,7 +2,7 @@ import {spawn,execFile} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {z} from 'zod'
-import rateLimit from 'express-rate-limit'
+import {executionLimiter} from '../middleware/limits.js'
 import {query} from '../db/pool.js'
 import catalog from './suites.json' with {type:'json'}
 
@@ -15,7 +15,7 @@ export function examplesFor(id:string,title:string){
  const suite=getSuite(id,title)
  return suite?{text:suite.text,tests:suite.tests.slice(0,2)}:undefined
 }
-export const judgeLimit=rateLimit({windowMs:60000,limit:24,message:{message:"Too many runs. Try again in a minute."}})
+export const judgeLimit=executionLimiter
 const input=z.object({problemId:z.string().min(1).max(120),language:z.enum(["javascript","python","cpp","java"]),mode:z.enum(["sample","custom","submit"]),code:z.string().trim().min(1).max(24000),custom:z.unknown().optional()})
 const launcher=String.raw`
 import json,sys,subprocess

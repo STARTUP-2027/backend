@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS courses (
   title TEXT NOT NULL,
   tagline TEXT NOT NULL DEFAULT '',
   description TEXT NOT NULL DEFAULT '',
-  category TEXT NOT NULL CHECK (category IN ('ai', 'fullstack', 'security', 'devops', 'design')),
+  category TEXT NOT NULL CHECK (category IN ('ai', 'fullstack', 'security', 'devops', 'design', 'basics', 'sequence', 'graphs', 'optimization', 'applied')),
   category_label TEXT NOT NULL,
   level TEXT NOT NULL CHECK (level IN ('Beginner', 'Intermediate', 'Advanced', 'All Levels')),
   duration TEXT NOT NULL DEFAULT '10 Hours',
@@ -219,6 +219,7 @@ CREATE TABLE IF NOT EXISTS courses (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS retired_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_courses_published_cat_level ON courses(is_published, category, level);
 CREATE INDEX IF NOT EXISTS idx_courses_popularity ON courses(students_count DESC, rating DESC);
 CREATE INDEX IF NOT EXISTS idx_courses_skills_gin ON courses USING GIN (skills);

@@ -82,6 +82,12 @@ await sql("insert into lms_quiz_attempts(quiz_id,user_id,score_percent,passed,an
 const cert=(await api(0,"certificates/claim",{courseId})).data;
 await api(0,"credentials/"+cert.credential_id);
 await api(1,"credentials/"+cert.credential_id,null,404);
+const verify="public/certificates/"+cert.credential_id
+assert.equal((await api(0,verify)).data.status,"active")
+await api(0,"admin/certificates/"+cert.credential_id+"/revoke",{reason:"Test"},403)
+await api(2,"admin/certificates/"+cert.credential_id+"/revoke",{reason:"Test"})
+assert.equal((await api(0,verify)).data.status,"revoked")
+console.log("PASS: public verification and admin revocation")
 await api(0,"sponsor");
 await api(2,"admin/records");await api(2,"admin/problems");await api(0,"events");await api(0,"courses/"+courseId+"/lessons/"+l.id);
 await api(0,"user/profile");await api(1,"admin/records",null,403);

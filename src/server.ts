@@ -1,3 +1,5 @@
+import {playground} from "./routes/playground.js"
+import {editor} from "./routes/editor.js"
 import {judge,judgeLimit,examplesFor} from "./services/judge.js"
 import { practice } from "./routes/practice.js"
 import { platform, paid, lesson, webhook, issue } from "./routes/platform.js"
@@ -5,7 +7,7 @@ import express, { Request, Response } from "express"
 import cors from "cors"
 import helmet from "helmet"
 import cookieParser from "cookie-parser"
-import rateLimit from "express-rate-limit"
+import {authLimiter,recoveryLimiter,webhookLimiter,traffic} from "./middleware/limits.js"
 import bcrypt from "bcryptjs"
 import crypto from "crypto"
 import dotenv from "dotenv"
@@ -67,36 +69,19 @@ app.use(
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    exposedHeaders: ["Retry-After","RateLimit","RateLimit-Policy"],
     allowedHeaders: ["Content-Type", "Authorization"],
   }),
 )
 app.options("*", cors())
 app.use(cookieParser())
 
-const globalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: "Too many requests, please slow down." },
-})
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 25,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message: "Too many auth attempts. Try again in 15 minutes.",
-  },
-})
-
-app.use("/api", globalLimiter)
 
 // Stripe Webhook MUST receive raw body BEFORE express.json()
 app.post(
   "/api/stripe/webhook",
+  webhookLimiter,
   express.raw({ type: "application/json" }),
   async (req: Request, res: Response) => {
     try {
@@ -116,6 +101,7 @@ app.post(
   },
 )
 
+app.use("/api",traffic)
 app.use(express.json({ limit: "2mb" }))
 app.use("/api", (_, res, next) => {
   res.set("Cache-Control", "private, no-store")
@@ -131,6 +117,8 @@ app.get("/api/catalog/summary", async (_, res) => {
     ).rows[0],
   )
 })
+app.use("/api/admin/editor",editor)
+app.use("/api",playground)
 app.use("/api", platform)
 app.use("/api", practice)
 app.use(
@@ -390,7 +378,7 @@ const passwordResetTokens = new Map<string, {
 
 app.post(
   "/api/auth/forgot-password",
-  authLimiter,
+  recoveryLimiter,
   async (req: Request, res: Response) => {
     const email = String(req.body?.email || "")
       .trim()
@@ -427,7 +415,7 @@ app.post(
 
 app.post(
   "/api/auth/reset-password",
-  authLimiter,
+  recoveryLimiter,
   async (req: Request, res: Response) => {
     const token = String(req.body?.token || "").trim()
     const password = String(req.body?.password || "")
@@ -646,8 +634,8 @@ app.get(
             rating::float, reviews_count AS "reviewsCount", (price_cents / 100.0)::float AS price,
             required_tier AS "requiredTier", featured, bestseller, banner_gradient AS "bannerGradient",
             thumbnail_url AS "thumbnailUrl", instructor, skills
-     FROM courses WHERE (id = $1 OR slug = $1) AND is_published = TRUE LIMIT 1`,
-      [id],
+     FROM courses c WHERE (id = $1 OR slug = $1) AND (is_published OR (retired_at IS NOT NULL AND EXISTS(SELECT 1 FROM enrollments e WHERE e.user_id=$2 AND e.course_id=c.id))) LIMIT 1`,
+      [id,req.user?.id||null],
     )
 
     const course = courseRes.rows[0]
@@ -705,9 +693,9 @@ app.get(
      FROM course_lessons l
      JOIN course_modules m ON m.id = l.module_id
      JOIN courses c ON c.id = l.course_id
-     WHERE (c.id = $1 OR c.slug = $1) AND c.is_published AND l.id = $2
+     WHERE (c.id = $1 OR c.slug = $1) AND (c.is_published OR (c.retired_at IS NOT NULL AND EXISTS(SELECT 1 FROM enrollments e WHERE e.user_id=$3 AND e.course_id=c.id))) AND l.id = $2
      LIMIT 1`,
-      [id, lessonId],
+      [id, lessonId,req.user?.id||null],
     )
 
     const meta = metaRes.rows[0]

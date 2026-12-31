@@ -6,19 +6,24 @@ import { requireAuth, requireRole } from "../middleware/auth.js"
 import bcrypt from "bcryptjs"
 export const platform = Router()
 export async function issue(uid: string, course: unknown) {
-  return (
-    await query(
-      `insert into certificates(credential_id,user_id,course_id,course_title,student_name,instructor_name,skills)
- select gen_random_uuid()::text,u.id,c.id,c.title,u.name,coalesce(c.instructor->>'name',''),c.skills
+  if (typeof course !== "string" || !course.trim()) return
+  const inserted = await query(
+    `insert into certificates(credential_id,user_id,course_id,course_title,student_name,instructor_name,skills,issuer,signatory,designation)
+ select gen_random_uuid()::text,u.id,c.id,c.title,u.name,coalesce(c.instructor->>'name',''),c.skills,i.issuer,i.signatory,i.designation
  from courses c join enrollments e on e.course_id=c.id join users u on u.id=e.user_id
- where e.user_id=$1 and c.id=$2 and c.is_published
+ cross join certificate_issuer i
+ where e.user_id=$1 and c.id=$2 and (c.is_published or c.retired_at is not null)
  and exists(select 1 from course_lessons where course_id=c.id)
  and not exists(select 1 from course_lessons l where l.course_id=c.id and not exists(select 1 from lesson_progress p where p.user_id=u.id and p.course_id=c.id and p.lesson_id=l.id))
  and not exists(select 1 from lms_quizzes q where q.course_id=c.id and q.is_final_assessment and q.is_published and not exists(select 1 from lms_quiz_attempts a where a.user_id=u.id and a.quiz_id=q.id and a.passed))
- on conflict(user_id,course_id) do update set course_title=excluded.course_title returning *`,
-      [uid, course],
-    )
-  ).rows[0]
+ on conflict(user_id,course_id) do nothing returning *`,
+    [uid, course],
+  )
+  // A separate statement sees the winner of a concurrent claim.
+  return inserted.rows[0] ?? (await query(
+    "select * from certificates where user_id=$1 and course_id=$2 and revoked_at is null",
+    [uid, course],
+  )).rows[0]
 }
 const run = (fn: RequestHandler): RequestHandler => (req, res, next) => {
   Promise.resolve(fn(req, res, next)).catch(next)
@@ -30,11 +35,103 @@ const products =
   "select id,name,amount,description from platform_products order by amount"
 const admin = requireRole("admin")
 const student = requireRole("student")
-export async function reconcile(id: string, owner?: string) {
+const certificateFields = `credential_id as "credentialId", course_title as "badgeName",
+  student_name as "recipientName", issued_at as "issuedAt", issuer, signatory, designation,
+  revoked_at as "revokedAt", case when revoked_at is null then 'active' else 'revoked' end status`
+const publicCertificateId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+platform.get("/public/certificates/:id", run(async (req, res) => {
+  const id = String(req.params.id)
+  const record = publicCertificateId.test(id) && (await query(
+    `select ${certificateFields} from certificates where lower(credential_id)=lower($1)`, [id],
+  )).rows[0]
+  if (!record) res.status(404).json({ message: "Certificate not found" })
+  else res.json({ success: true, data: record })
+}))
+
+platform.get("/certificates", requireAuth, run(async (req, res) => {
+  const { rows } = await query(
+    `select id, ${certificateFields}, course_id as "courseId", course_title as "courseTitle",
+      student_name as "studentName", instructor_name as "instructorName", skills, issued_at as "issueDate"
+     from certificates where user_id=$1 and revoked_at is null order by issued_at desc`,
+    [req.user!.id],
+  )
+  res.json({ success: true, data: rows })
+}))
+
+// Preserve private credential access and delegate standalone badges to their router.
+platform.get(["/credentials/:id", "/certificates/verify/:id"], requireAuth, run(async (req, res, next) => {
+  const record = (await query(
+    `select ${certificateFields}, course_id as "courseId", course_title as "courseTitle", instructor_name as "instructorName",
+      skills as "skillTags", student_name as "studentName", skills, issued_at as "issueDate"
+     from certificates where lower(credential_id)=lower($1) and (user_id=$2 or $3)`,
+    [String(req.params.id).trim(), req.user!.id, req.user!.role === "admin"],
+  )).rows[0]
+  if (!record) return next()
+  res.json({ success: true, data: record })
+}))
+
+const issuerSchema = z.object({
+  issuer: z.string().trim().min(1).max(90),
+  signatory: z.string().trim().min(1).max(70),
+  designation: z.string().trim().min(1).max(70),
+})
+platform.get("/admin/certificates", requireAuth, admin, run(async (req, res) => {
+  const search = String(req.query.q ?? "").trim().slice(0, 160)
+  const offset = z.coerce.number().int().min(0).max(2147483647).catch(0).parse(req.query.offset)
+  const config = (await query("select issuer,signatory,designation from certificate_issuer")).rows[0]
+  const { rows } = await query(
+    `select ${certificateFields},revocation_reason as reason from certificates
+     where strpos(lower(concat_ws(' ',credential_id,student_name,course_title)),lower($1))>0 or $1=''
+     order by issued_at desc,credential_id limit 26 offset $2`, [search, offset],
+  )
+  res.json({ config, records: rows.slice(0, 25), more: rows.length > 25 })
+}))
+platform.put("/admin/certificates/issuer", requireAuth, admin, run(async (req, res) => {
+  const parsed = issuerSchema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ message: "Enter a valid issuer, signatory and title." })
+    return
+  }
+  const { issuer, signatory, designation } = parsed.data
+  await query("update certificate_issuer set issuer=$1,signatory=$2,designation=$3 where singleton",
+    [issuer, signatory, designation])
+  res.json({ success: true })
+}))
+platform.post("/admin/certificates/:id/revoke", requireAuth, admin, run(async (req, res) => {
+  const reason = z.string().trim().min(1).max(500).safeParse(req.body?.reason)
+  if (!reason.success) {
+    res.status(400).json({ message: "A revocation reason is required." })
+    return
+  }
+  const result = await query(
+    `update certificates set revoked_at=now(),revoked_by=$2,revocation_reason=$3
+     where credential_id=$1 and revoked_at is null returning revoked_at as "revokedAt"`,
+    [req.params.id, req.user!.id, reason.data],
+  )
+  if (!result.rowCount) res.status(409).json({ message: "No active certificate found." })
+  else res.json(result.rows[0])
+}))
+export async function reconcile(
+  id: string,
+  owner?: string,
+  event?: { id: string; type: string },
+) {
   if (!stripe) throw Error("Billing unavailable")
   const client = await pool.connect()
   try {
     await client.query("BEGIN")
+    if (event) {
+      const claim = await client.query(
+        `insert into stripe_webhook_events(event_id,event_type,payload)
+         values ($1,$2,jsonb_build_object('subscription',$3::text))
+         on conflict(event_id) do nothing returning event_id`,
+        [event.id, event.type, id],
+      )
+      if (!claim.rowCount) {
+        await client.query("COMMIT")
+        return
+      }
+    }
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [id])
     const sub = await stripe.subscriptions.retrieve(id)
     const { academyUser, product } = sub.metadata
@@ -54,7 +151,9 @@ export async function reconcile(id: string, owner?: string) {
  select u.id,p.id,$3,case when $8 and p.amount=$9 then $4 else 'invalid' end,to_timestamp($5),$6
  from users u cross join platform_products p where u.id=$1 and u.stripe_customer_id=$7 and p.id=$2
  on conflict(user_id,product) do update set subscription_id=excluded.subscription_id,status=excluded.status,until_at=excluded.until_at,cancel_pending=excluded.cancel_pending,updated_at=now()
- where platform_memberships.subscription_id=excluded.subscription_id or
+ where (platform_memberships.subscription_id=excluded.subscription_id and
+ (platform_memberships.status,platform_memberships.until_at,platform_memberships.cancel_pending)
+ is distinct from (excluded.status,excluded.until_at,excluded.cancel_pending)) or
  (excluded.status='active' and platform_memberships.status in ('canceled','incomplete_expired','pending')) returning user_id`,
         [
           academyUser,
@@ -85,23 +184,47 @@ export async function reconcile(id: string, owner?: string) {
 export async function webhook(body: Buffer, sig: string) {
   if (!stripe || !process.env.STRIPE_WEBHOOK_SECRET)
     throw Error("Webhook unavailable")
-  const event = stripe.webhooks.constructEvent(
-    body,
-    sig,
-    process.env.STRIPE_WEBHOOK_SECRET,
-  )
+  let event
+  try {
+    event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET)
+  } catch {
+    throw Error("Invalid webhook signature or payload")
+  }
+  const mode = /^(?:sk|rk)_(test|live)_/.exec(process.env.STRIPE_SECRET_KEY || "")
+  if (!mode || event.livemode !== (mode[1] === "live") || !event.id?.startsWith("evt_"))
+    throw Error("Invalid webhook event or mode")
+
   const obj: any = event.data.object
-  if (
-    event.type.startsWith("customer.subscription.") &&
-    obj.metadata?.academyUser
-  )
-    await reconcile(obj.id)
-  if (
-    event.type === "checkout.session.completed" &&
-    obj.subscription &&
-    obj.metadata?.academyUser
-  )
-    await reconcile(obj.subscription)
+  let subscription
+  switch (event.type) {
+    case "customer.subscription.created":
+    case "customer.subscription.updated":
+    case "customer.subscription.deleted":
+    case "customer.subscription.paused":
+    case "customer.subscription.resumed":
+      if (obj.metadata?.academyUser) subscription = obj.id
+      break
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
+      if (obj.mode === "subscription" && obj.metadata?.academyUser)
+        subscription = obj.subscription
+      break
+    case "invoice.paid":
+    case "invoice.payment_succeeded":
+    case "invoice.payment_failed":
+      subscription = obj.parent?.subscription_details?.subscription ?? obj.subscription
+      break
+  }
+  const id = typeof subscription === "string" ? subscription : subscription?.id
+  if (id) {
+    if (typeof id !== "string" || !/^sub_[\w]+$/.test(id))
+      throw Error("Invalid subscription reference")
+    try {
+      await reconcile(id, undefined, event)
+    } catch {
+      throw Error("Webhook reconciliation failed")
+    }
+  }
   return { received: true }
 }
 platform.get(
@@ -192,6 +315,33 @@ platform.post(
         },
       ))
     res.json({ success: true, url: session.url, sessionId: session.id })
+  }),
+)
+platform.post(
+  "/me/sync",
+  requireAuth,
+  run(async (req, res) => {
+    const { id, stripeCustomerId: customer } = req.user!
+    if (!stripe) return res.status(503).json({ message: "Billing unavailable" })
+    if (customer) {
+      // Refresh known records first so a missed cancellation cannot block a replacement.
+      const known = await query(
+        `select subscription_id from platform_memberships where user_id=$1
+         and subscription_id is not null and status not in ('canceled','incomplete_expired')`,
+        [id],
+      )
+      const seen = new Set<string>()
+      for (const row of known.rows) {
+        await reconcile(row.subscription_id, id)
+        seen.add(row.subscription_id)
+      }
+      for await (const sub of stripe.subscriptions.list({ customer, status: "all", limit: 100 })) {
+        if (sub.metadata.academyUser !== id || !sub.metadata.product || seen.has(sub.id) ||
+            ["canceled", "incomplete_expired", "incomplete"].includes(sub.status)) continue
+        await reconcile(sub.id, id)
+      }
+    }
+    res.json({ success: true })
   }),
 )
 platform.post(
@@ -366,7 +516,7 @@ platform.get(
         `select c.id,c.title,c.category_label category,e.last_accessed_at, count(l.id)::int total,count(lp.id)::int done,
  coalesce(max(l.id) filter(where l.id=e.last_lesson_id and lp.id is null),(array_agg(l.id order by m.sort_order,l.sort_order) filter(where lp.id is null))[1]) next
  from enrollments e join courses c on c.id=e.course_id left join course_modules m on m.course_id=c.id left join course_lessons l on l.module_id=m.id
- left join lesson_progress lp on lp.lesson_id=l.id and lp.user_id=e.user_id where e.user_id=$1 and c.is_published group by c.id,e.id order by e.last_accessed_at desc nulls last,e.enrolled_at desc`,
+ left join lesson_progress lp on lp.lesson_id=l.id and lp.user_id=e.user_id where e.user_id=$1 and (c.is_published or c.retired_at is not null) group by c.id,e.id order by e.last_accessed_at desc nulls last,e.enrolled_at desc`,
         args,
       )
     ).rows
@@ -378,7 +528,7 @@ platform.get(
     ).rows
     const certificates = (
       await query(
-        "select course_id,course_title,credential_id,issued_at from certificates where user_id=$1 order by issued_at desc",
+        "select course_id,course_title,credential_id,issued_at from certificates where user_id=$1 and revoked_at is null order by issued_at desc",
         args,
       )
     ).rows
@@ -409,7 +559,7 @@ export const paid: RequestHandler = (req, res, next) => {
 }
 export const lesson: RequestHandler = run(async (req, res, next) => {
   const result = await query(
-    `select 1 from enrollments e join course_lessons l on l.course_id=e.course_id join courses c on c.id=e.course_id where e.user_id=$1 and e.course_id=$2 and l.id=$3 and c.is_published`,
+    `select 1 from enrollments e join course_lessons l on l.course_id=e.course_id join courses c on c.id=e.course_id where e.user_id=$1 and e.course_id=$2 and l.id=$3 and (c.is_published or c.retired_at is not null)`,
     [
       req.user!.id,
       req.params.courseId,

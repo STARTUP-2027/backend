@@ -1,7 +1,7 @@
-import { Router, type Request, type Response } from "express";
-import crypto from "crypto";
+import { Router, type RequestHandler, type Request, type Response } from "express";
+import { z } from "zod";
 import { query } from "../db/pool.js";
-import { requireAuth, optionalAuth, requireRole } from "../middleware/auth.js";
+import { requireAuth, requireRole } from "../middleware/auth.js";
 
 export const badgesRouter = Router();
 
@@ -11,7 +11,9 @@ export function buildBadgeSvg(opts: {
   symbol: string;
   label: string;
 }) {
-  const { color, shape, symbol, label } = opts;
+  const { color, shape } = opts;
+  const escapeXml = (s:string) => s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+  const symbol=escapeXml(opts.symbol), label=escapeXml(opts.label);
   const shapeEl =
     shape === "hexagon"
       ? `<polygon points="60,8 106,34 106,86 60,112 14,86 14,34" fill="${color}" fill-opacity="0.16" stroke="${color}" stroke-width="3.5"/>`
@@ -28,371 +30,165 @@ export function buildBadgeSvg(opts: {
 </svg>`;
 }
 
-const DEFAULT_BADGES = [
-  {
-    id: "streak-7",
-    name: "7-Day Streak",
-    description: "Maintained a consistent 7-day learning streak on Astra Academy.",
-    color: "#F59E0B",
-    shape: "circle" as const,
-    symbol: "🔥",
-    criteria: "Practice or complete lessons for 7 consecutive days.",
-    skillTags: ["Consistency", "Daily Practice"],
-    level: "Foundation",
-    validityDays: null,
-    ruleType: "streak_days",
-    ruleValue: "7",
-  },
-  {
-    id: "streak-30",
-    name: "30-Day Streak",
-    description: "Sustained a 30-day unbroken engineering study habit.",
-    color: "#EF4444",
-    shape: "hexagon" as const,
-    symbol: "⚡",
-    criteria: "Log verified learning activity for 30 consecutive days.",
-    skillTags: ["Discipline", "Engineering Habit"],
-    level: "Advanced",
-    validityDays: null,
-    ruleType: "streak_days",
-    ruleValue: "30",
-  },
-  {
-    id: "dsa-starter",
-    name: "DSA Starter",
-    description: "Solved 10 pattern-wise data structures & algorithms problems.",
-    color: "#22D3EE",
-    shape: "shield" as const,
-    symbol: "🧩",
-    criteria: "Solve at least 10 problems in the Astra DSA Sheet.",
-    skillTags: ["Arrays", "Two Pointers", "Algorithms"],
-    level: "Foundation",
-    validityDays: null,
-    ruleType: "dsa_solved",
-    ruleValue: "10",
-  },
-  {
-    id: "dsa-architect",
-    name: "DSA Architect",
-    description: "Solved 50+ algorithmic challenges across graphs, DP, and trees.",
-    color: "#6366F1",
-    shape: "hexagon" as const,
-    symbol: "🧠",
-    criteria: "Solve 50 problems in the Astra DSA Sheet with passing test suites.",
-    skillTags: ["Graphs", "Dynamic Programming", "Trees"],
-    level: "Advanced",
-    validityDays: null,
-    ruleType: "dsa_solved",
-    ruleValue: "50",
-  },
-  {
-    id: "system-design-pro",
-    name: "System Design Pro",
-    description: "Mastered distributed caching, sharding, and high-availability patterns.",
-    color: "#10B981",
-    shape: "shield" as const,
-    symbol: "🏗️",
-    criteria: "Reach 1,500 XP across distributed systems & architecture modules.",
-    skillTags: ["Distributed Systems", "Scalability", "Architecture"],
-    level: "Intermediate",
-    validityDays: 730,
-    ruleType: "xp_milestone",
-    ruleValue: "1500",
-  },
-  {
-    id: "ai-engineer",
-    name: "AI Engineer",
-    description: "Built production-grade RAG pipelines and multi-agent LangGraph workflows.",
-    color: "#8B5CF6",
-    shape: "hexagon" as const,
-    symbol: "🤖",
-    criteria: "Complete the AI Agents & RAG Masterclass with all labs verified.",
-    skillTags: ["LangGraph", "RAG", "Vector Search", "LLMs"],
-    level: "Intermediate",
-    validityDays: 730,
-    ruleType: "course_completion",
-    ruleValue: "ai-agents-masterclass",
-  },
-  {
-    id: "path-completer",
-    name: "Path Completer",
-    description: "Completed an end-to-end Astra Career Learning Path.",
-    color: "#3B82F6",
-    shape: "ribbon" as const,
-    symbol: "🗺️",
-    criteria: "Complete all ordered courses in a Learning Path.",
-    skillTags: ["Full-Stack", "Systems Engineering"],
-    level: "Advanced",
-    validityDays: null,
-    ruleType: "path_completion",
-    ruleValue: "1",
-  },
-  {
-    id: "quiz-master",
-    name: "Assessment Ace",
-    description: "Scored 85%+ on a timed Astra Academy technical assessment.",
-    color: "#34D399",
-    shape: "ribbon" as const,
-    symbol: "🏅",
-    criteria: "Achieve a score >= 85% on any published assessment.",
-    skillTags: ["Problem Solving", "Technical Verification"],
-    level: "Intermediate",
-    validityDays: 365,
-    ruleType: "quiz_score",
-    ruleValue: "85",
-  },
-];
+const run = (handler: RequestHandler): RequestHandler => (req,res,next) => {
+  Promise.resolve(handler(req,res,next)).catch(next)
+}
+const admin = [requireAuth, requireRole("admin")]
+const fields = `b.id,b.name,b.description,b.color,b.shape,b.symbol,b.criteria,b.level,b.issuer,b.archived,
+ b.image_svg as "imageSvg", b.skill_tags as "skillTags", b.validity_days as "validityDays",
+ b.rule_type as "ruleType", b.rule_value as "ruleValue", b.created_at as "createdAt"`
+const credential = `ic.id,ic.credential_id as "credentialId",ic.badge_id as "badgeId",
+ ic.recipient_name as "recipientName",ic.issued_at as "issuedAt",ic.expires_at as "expiresAt",
+ ic.evidence_summary as evidence,ic.evidence_url as "evidenceUrl",
+ case when ic.status='active' and ic.expires_at<=now() then 'expired' else ic.status end as status`
 
-let seededDefaults = false;
-async function ensureDefaultBadges() {
-  if (seededDefaults) return;
-  for (const b of DEFAULT_BADGES) {
-    const svg = buildBadgeSvg({
-      color: b.color,
-      shape: b.shape,
-      symbol: b.symbol,
-      label: b.name,
-    });
-    await query(
-      `INSERT INTO badges (id, name, description, image_svg, color, shape, criteria, skill_tags, level, issuer, validity_days, rule_type, rule_value)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'Astra Academy',$10,$11,$12)
-       ON CONFLICT (id) DO NOTHING`,
-      [
-        b.id,
-        b.name,
-        b.description,
-        svg,
-        b.color,
-        b.shape,
-        b.criteria,
-        JSON.stringify(b.skillTags),
-        b.level,
-        b.validityDays,
-        b.ruleType,
-        b.ruleValue,
-      ]
-    );
-  }
-  seededDefaults = true;
+// Use the same record sources for the preview and the authenticated claim.
+async function catalog(uid:string) {
+  const {rows:[stats]} = await query(`
+    select u.xp as xp_milestone,
+      case when exists(select 1 from platform_activity where user_id=u.id and day>=current_date-1)
+        then u.streak else 0 end as streak_days,
+      (select count(*)::int from user_dsa_progress where user_id=u.id and is_solved) as dsa_solved,
+      (select jsonb_object_agg(course_id,course_title) from certificates where user_id=u.id and revoked_at is null) courses,
+      (select jsonb_agg(p.title order by p.id) from learning_paths p where p.is_published
+        and exists(select 1 from learning_path_courses where path_id=p.id)
+        and not exists(select 1 from learning_path_courses pc where pc.path_id=p.id and not exists
+          (select 1 from certificates c where c.user_id=u.id and c.course_id=pc.course_id and c.revoked_at is null))) paths,
+      (select jsonb_build_object('title',q.title,'score',a.score_percent)
+        from lms_quiz_attempts a join lms_quizzes q on q.id=a.quiz_id
+        where a.user_id=u.id and q.is_published order by a.score_percent desc,a.submitted_at desc limit 1) quiz
+    from users u where u.id=$1`,[uid])
+  const {rows} = await query(`select ${fields},
+    (select row_to_json(receipt) from (select ${credential} from issued_credentials ic
+     where ic.user_id=$1 and ic.badge_id=b.id) receipt) earned
+    from badges b order by b.created_at desc,b.id`,[uid])
+  return rows.filter(b=>!b.archived || b.earned).map(b=>{
+    const rule = b.ruleType
+    const course = rule==="course_completion"
+    const target = course ? 1 : Number(b.ruleValue)
+    const title = Object.prototype.hasOwnProperty.call(stats.courses ?? {}, b.ruleValue)
+      ? stats.courses[b.ruleValue] : null
+    const metrics:Record<string,[number,string]> = {
+      course_completion:[title ? 1 : 0, "Course certificate · "+(title || b.ruleValue)],
+      path_completion:[stats.paths?.length ?? 0,"Certified paths"+(stats.paths ? " · "+stats.paths.join(", ") : "")],
+      quiz_score:[stats.quiz?.score ?? 0,"Best assessment (%)"+(stats.quiz ? " · "+stats.quiz.title : "")],
+      xp_milestone:[stats.xp_milestone,"Account XP"],
+      dsa_solved:[stats.dsa_solved,"Solved DSA problems"],
+      streak_days:[stats.streak_days,"Consecutive activity days"],
+      manual:[0,"Issuer review"]
+    }
+    const [current,unit] = metrics[rule]
+    const progressHint = rule==="manual" ? unit : unit+" · "+current+" / "+target
+    return {...b, current,target,progressHint,
+      eligible: !b.earned && rule!=="manual" && target>0 && current>=target,
+      progressPercent: b.earned ? 100 : Math.min(100, Math.floor(current*100/Math.max(1,target)))}
+  })
 }
 
-// 1. GET /api/badges (catalog + user's earned credentials & locked progress hints)
-badgesRouter.get("/badges", optionalAuth, async (req: Request, res: Response) => {
-  await ensureDefaultBadges();
-  const badgesRes = await query(
-    `SELECT id, name, description, image_svg AS "imageSvg", color, shape, criteria,
-            skill_tags AS "skillTags", level, issuer, validity_days AS "validityDays",
-            rule_type AS "ruleType", rule_value AS "ruleValue", created_at AS "createdAt"
-     FROM badges ORDER BY created_at ASC`
-  );
+badgesRouter.get("/badges",requireAuth,run(async(req,res)=>{
+  res.json({success:true,data:await catalog(req.user!.id)})
+}))
 
-  let credentials: any[] = [];
-  let publicBadgesEnabled = true;
-  let userStats = { streak: 0, xp: 0, dsaSolved: 0, coursesCompleted: 0 };
+async function issueBadge(id:string,recipient:string,evidence:string,url:string|null,actor:string|null) {
+  const result = await query(`insert into issued_credentials
+    (credential_id,badge_id,user_id,recipient_name,recipient_email,expires_at,evidence_summary,evidence_url,issued_by,course_id)
+    select 'ASTRA-'||gen_random_uuid()::text,b.id,u.id,u.name,u.email,
+      now()+b.validity_days*interval '1 day',$3,$4,$5,
+      case when b.rule_type='course_completion' then b.rule_value end
+    from badges b join users u on u.id=(select candidate.id from users candidate
+      where case when $5::uuid is null then candidate.id::text=$2 else lower(candidate.email)=lower($2) end)
+    where b.id=$1 and not b.archived and u.status='active' and u.role_id='student'
+      and (b.rule_type='manual')=($5::uuid is not null)
+    on conflict (badge_id,user_id) do nothing returning credential_id as "credentialId"`,
+    [id,recipient,evidence,url,actor])
+  return result.rows[0]
+}
 
-  if (req.user) {
-    const userRow = await query(
-      `SELECT streak, xp, public_badges_enabled AS "publicBadgesEnabled" FROM users WHERE id = $1`,
-      [req.user.id]
-    );
-    publicBadgesEnabled = Boolean(userRow.rows[0]?.publicBadgesEnabled ?? true);
-
-    const dsaRes = await query(
-      `SELECT COUNT(*)::int AS cnt FROM user_dsa_progress WHERE user_id = $1 AND is_solved = TRUE`,
-      [req.user.id]
-    );
-    const certRes = await query(
-      `SELECT COUNT(*)::int AS cnt FROM certificates WHERE user_id = $1`,
-      [req.user.id]
-    );
-
-    userStats = {
-      streak: Number(userRow.rows[0]?.streak || 0),
-      xp: Number(userRow.rows[0]?.xp || 0),
-      dsaSolved: Number(dsaRes.rows[0]?.cnt || 0),
-      coursesCompleted: Number(certRes.rows[0]?.cnt || 0),
-    };
-
-    const credRes = await query(
-      `SELECT ic.id, ic.credential_id AS "credentialId", ic.badge_id AS "badgeId",
-              ic.recipient_name AS "recipientName", ic.issued_at AS "issuedAt",
-              ic.expires_at AS "expiresAt", ic.evidence_url AS "evidenceUrl", ic.status
-       FROM issued_credentials ic
-       WHERE ic.user_id = $1
-       ORDER BY ic.issued_at DESC`,
-      [req.user.id]
-    );
-    credentials = credRes.rows;
+badgesRouter.post("/badges/:id/claim",requireAuth,requireRole("student"),run(async(req,res)=>{
+  const badge = (await catalog(req.user!.id)).find(b=>b.id===req.params.id)
+  if(!badge?.eligible) {
+    res.status(409).json({message:"This badge is unavailable, already issued or incomplete."})
+    return
   }
+  const data = await issueBadge(badge.id,req.user!.id,badge.progressHint,null,null)
+  if(!data) {res.status(409).json({message:"Badge unavailable. Refresh your collection."});return}
+  res.status(201).json({success:true,data})
+}))
 
-  const credByBadge = new Map(credentials.map((c) => [c.badgeId, c]));
-
-  const items = badgesRes.rows.map((b) => {
-    const earned = credByBadge.get(b.id) || null;
-    const target = Number(b.ruleValue) || 1;
-    let current = 0;
-    let progressHint = b.criteria;
-
-    if (b.ruleType === "streak_days") {
-      current = userStats.streak;
-      progressHint =
-        current >= target ? "Goal reached" : `${Math.max(0, target - current)} of ${target} streak days left`;
-    } else if (b.ruleType === "dsa_solved") {
-      current = userStats.dsaSolved;
-      progressHint =
-        current >= target ? "Goal reached" : `${Math.max(0, target - current)} of ${target} DSA problems left`;
-    } else if (b.ruleType === "xp_milestone") {
-      current = userStats.xp;
-      progressHint =
-        current >= target
-          ? "Goal reached"
-          : `${Math.max(0, target - current).toLocaleString()} of ${target.toLocaleString()} XP left`;
-    } else if (b.ruleType === "course_completion") {
-      current = userStats.coursesCompleted;
-      progressHint = current > 0 ? "Course completed" : "Complete the target course to unlock";
+const definition = z.object({
+  name:z.string().trim().min(2).max(90), description:z.string().trim().min(2).max(1200),
+  criteria:z.string().trim().min(2).max(1200),symbol:z.string().trim().min(1).max(12),
+  shape:z.enum(["shield","ribbon","circle","hexagon"]),color:z.string().regex(/^#[0-9a-f]{6}$/i),
+  level:z.enum(["Foundation","Intermediate","Advanced"]),
+  skillTags:z.array(z.string().trim().min(1).max(50)).max(12),
+  validityDays:z.number().int().positive().max(36500).nullable(),
+  ruleType:z.enum(["manual","course_completion","path_completion","quiz_score","xp_milestone","streak_days","dsa_solved"]),
+  ruleValue:z.string().trim().min(1).max(255)
+})
+badgesRouter.get("/admin/badges",...admin,run(async(_,res)=>{
+  const badges=await query(`select ${fields},count(ic.id)::int issued from badges b
+    left join issued_credentials ic on ic.badge_id=b.id group by b.id order by b.created_at desc`)
+  const courses=await query("select id,title from courses where is_published order by title")
+  res.json({data:badges.rows,courses:courses.rows})
+}))
+badgesRouter.post("/badges",...admin,run(async(req,res)=>{
+  const result=definition.safeParse(req.body)
+  if(!result.success){res.status(400).json({message:result.error.issues[0].path.join(".")+" · "+result.error.issues[0].message});return}
+  const b=result.data
+  if(b.ruleType==="course_completion"){
+    if(!(await query("select id from courses where id=$1 and is_published",[b.ruleValue])).rowCount){
+      res.status(400).json({message:"Choose a published course."});return
     }
-
-    return {
-      ...b,
-      earned,
-      progressPercent: earned ? 100 : Math.min(100, Math.round((current / Math.max(1, target)) * 100)),
-      progressHint,
-    };
-  });
-
-  res.json({ success: true, data: items, publicBadgesEnabled });
-});
-
-// 2. ADMIN: Create custom badge
-badgesRouter.post("/badges", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
-  await ensureDefaultBadges();
-  const {
-    name,
-    description = "",
-    symbol = "🏆",
-    color = "#6366F1",
-    shape = "shield",
-    criteria = "",
-    skillTags = [],
-    level = "Intermediate",
-    validityDays = null,
-    ruleType = "manual",
-    ruleValue = "1",
-    customSvg = "",
-  } = req.body;
-
-  if (!name || String(name).trim().length < 2) {
-    res.status(400).json({ success: false, message: "Badge name is required" });
-    return;
+  } else if(!/^[1-9]\d{0,8}$/.test(b.ruleValue) || (b.ruleType==="quiz_score" && Number(b.ruleValue)>100)){
+    res.status(400).json({message:"Enter a positive whole target within the rule limits."});return
   }
+  const svg=buildBadgeSvg({symbol:b.symbol,color:b.color,shape:b.shape,label:b.name})
+  const {rows}=await query(`insert into badges as b
+    (id,name,description,image_svg,color,shape,criteria,skill_tags,level,validity_days,rule_type,rule_value,symbol)
+    values(gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12) returning ${fields}`,
+    [b.name,b.description,svg,b.color,b.shape,b.criteria,JSON.stringify(b.skillTags),b.level,b.validityDays,b.ruleType,b.ruleValue,b.symbol])
+  res.status(201).json({success:true,data:rows[0]})
+}))
+badgesRouter.patch("/admin/badges/:id",...admin,run(async(req,res)=>{
+  if(typeof req.body?.archived!=="boolean"){res.sendStatus(400);return}
+  const result=await query("update badges set archived=$1 where id=$2",[req.body.archived,req.params.id])
+  if(!result.rowCount){res.sendStatus(404);return}
+  res.json({success:true})
+}))
+badgesRouter.post("/badges/award",...admin,run(async(req,res)=>{
+  const input=z.object({badgeId:z.string(),userId:z.string().trim().email(),
+    evidence:z.string().trim().min(5).max(800),
+    evidenceUrl:z.string().url().max(2000).regex(/^https:\/\//).optional()}).safeParse(req.body)
+  if(!input.success){res.status(400).json({message:"Provide a student email, review notes and an optional HTTPS link."});return}
+  const b=input.data
+  const data=await issueBadge(b.badgeId,b.userId,b.evidence,b.evidenceUrl??null,req.user!.id)
+  if(!data){res.status(409).json({message:"Check the active student email, manual badge and prior issuance."});return}
+  res.status(201).json({success:true,data})
+}))
+badgesRouter.get("/admin/credentials",...admin,run(async(_,res)=>{
+  const result=await query(`select ${credential},b.name as "badgeName",ic.recipient_email as "recipientEmail"
+    from issued_credentials ic join badges b on b.id=ic.badge_id order by ic.issued_at desc`)
+  res.json({success:true,data:result.rows})
+}))
+badgesRouter.patch("/credentials/:credentialId/status",...admin,run(async(req,res)=>{
+  const status=req.body?.status
+  if(!["active","revoked"].includes(status)){res.sendStatus(400);return}
+  const result=await query(`update issued_credentials set status=$1 where credential_id=$2
+    and ($1='revoked' or expires_at is null or expires_at>now())`,[status,req.params.credentialId])
+  if(!result.rowCount){res.status(409).json({message:"Missing or expired credential."});return}
+  res.json({success:true})
+}))
 
-  const id = `badge-${Date.now().toString(36)}`;
-  const svg =
-    String(customSvg).trim().startsWith("<svg")
-      ? String(customSvg).trim()
-      : buildBadgeSvg({ color, shape, symbol, label: String(name).trim() });
 
-  const inserted = await query(
-    `INSERT INTO badges (id, name, description, image_svg, color, shape, criteria, skill_tags, level, issuer, validity_days, rule_type, rule_value)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'Astra Academy',$10,$11,$12)
-     RETURNING id, name, description, image_svg AS "imageSvg", color, shape, criteria, skill_tags AS "skillTags", level, issuer, validity_days AS "validityDays", rule_type AS "ruleType", rule_value AS "ruleValue"`,
-    [
-      id,
-      String(name).trim(),
-      String(description),
-      svg,
-      color,
-      shape,
-      String(criteria || description),
-      JSON.stringify(Array.isArray(skillTags) ? skillTags : []),
-      level,
-      validityDays ? Number(validityDays) : null,
-      ruleType,
-      String(ruleValue),
-    ]
-  );
+// Owner/admin access enforced by server middleware.
+badgesRouter.get("/credentials/:credentialId", requireAuth, run(async (req: Request, res: Response) => {
 
-  res.status(201).json({ success: true, data: inserted.rows[0] });
-});
-
-// 3. ADMIN: Manual Award
-badgesRouter.post("/badges/award", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
-  await ensureDefaultBadges();
-  const { badgeId, userId, evidenceUrl = null } = req.body;
-  if (!badgeId || !userId) {
-    res.status(400).json({ success: false, message: "badgeId and userId are required" });
-    return;
-  }
-
-  const badgeRes = await query(`SELECT id, validity_days FROM badges WHERE id = $1 LIMIT 1`, [badgeId]);
-  const badge = badgeRes.rows[0];
-  if (!badge) {
-    res.status(404).json({ success: false, message: "Badge not found" });
-    return;
-  }
-
-  const userRes = await query(`SELECT id, name, email FROM users WHERE id = $1 LIMIT 1`, [userId]);
-  const recipient = userRes.rows[0];
-  if (!recipient) {
-    res.status(404).json({ success: false, message: "Recipient user not found" });
-    return;
-  }
-
-  const credentialId = `ASTRA-CRED-${crypto.randomBytes(3).toString("hex").toUpperCase()}-2026`;
-  const expiresAt = badge.validity_days
-    ? new Date(Date.now() + Number(badge.validity_days) * 86400000).toISOString()
-    : null;
-
-  const inserted = await query(
-    `INSERT INTO issued_credentials (credential_id, badge_id, user_id, recipient_name, recipient_email, expires_at, evidence_url, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'active')
-     ON CONFLICT (badge_id, user_id) DO UPDATE SET status = 'active', issued_at = NOW(), expires_at = EXCLUDED.expires_at
-     RETURNING credential_id AS "credentialId", badge_id AS "badgeId", recipient_name AS "recipientName", issued_at AS "issuedAt", status`,
-    [credentialId, badge.id, recipient.id, recipient.name, recipient.email, expiresAt, evidenceUrl]
-  );
-
-  res.status(201).json({ success: true, data: inserted.rows[0] });
-});
-
-// 4. ADMIN: Issuance Log & Revoke / Reinstate
-badgesRouter.get("/admin/credentials", requireAuth, requireRole("admin"), async (_req: Request, res: Response) => {
-  const { rows } = await query(
-    `SELECT ic.id, ic.credential_id AS "credentialId", ic.badge_id AS "badgeId", b.name AS "badgeName",
-            ic.recipient_name AS "recipientName", ic.recipient_email AS "recipientEmail",
-            ic.issued_at AS "issuedAt", ic.expires_at AS "expiresAt", ic.status
-     FROM issued_credentials ic
-     JOIN badges b ON b.id = ic.badge_id
-     ORDER BY ic.issued_at DESC`
-  );
-  res.json({ success: true, data: rows });
-});
-
-badgesRouter.patch("/credentials/:credentialId/status", requireAuth, requireRole("admin"), async (req: Request, res: Response) => {
-  const status = req.body?.status === "revoked" ? "revoked" : "active";
-  const upd = await query(
-    `UPDATE issued_credentials SET status = $1 WHERE credential_id = $2
-     RETURNING credential_id AS "credentialId", status`,
-    [status, String(req.params.credentialId)]
-  );
-  res.json({ success: true, data: upd.rows[0] });
-});
-
-// 5. STUDENT: Toggle public profile shareability
-badgesRouter.patch("/user/public-badges", requireAuth, async (req: Request, res: Response) => {
-  const enabled = Boolean(req.body?.enabled);
-  await query(`UPDATE users SET public_badges_enabled = $1 WHERE id = $2`, [enabled, req.user!.id]);
-  res.json({ success: true, publicBadgesEnabled: enabled });
-});
-
-// 6. PUBLIC VERIFY ENDPOINT (no login needed)
-badgesRouter.get("/credentials/:credentialId", async (req: Request, res: Response) => {
-  await ensureDefaultBadges();
   const credId = String(req.params.credentialId).trim();
 
   const icRes = await query(
     `SELECT ic.credential_id AS "credentialId", ic.recipient_name AS "recipientName",
             ic.issued_at AS "issuedAt", ic.expires_at AS "expiresAt", ic.evidence_url AS "evidenceUrl",
-            ic.status, b.id AS "badgeId", b.name AS "badgeName", b.description, b.image_svg AS "imageSvg",
+            case when ic.status='active' and ic.expires_at<=now() then 'expired' else ic.status end status, ic.evidence_summary as evidence, b.id AS "badgeId", b.name AS "badgeName", b.description, b.image_svg AS "imageSvg",
             b.color, b.criteria, b.skill_tags AS "skillTags", b.level, b.issuer
      FROM issued_credentials ic
      JOIN badges b ON b.id = ic.badge_id
@@ -412,7 +208,7 @@ badgesRouter.get("/credentials/:credentialId", async (req: Request, res: Respons
             c.issued_at AS "issuedAt", c.course_id AS "courseId", c.course_title AS "badgeName",
             c.instructor_name AS "instructorName", c.skills AS "skillTags"
      FROM certificates c
-     WHERE UPPER(c.credential_id) = UPPER($1)
+     WHERE UPPER(c.credential_id) = UPPER($1) AND c.revoked_at IS NULL
      LIMIT 1`,
     [credId]
   );
@@ -440,11 +236,11 @@ badgesRouter.get("/credentials/:credentialId", async (req: Request, res: Respons
   }
 
   res.status(404).json({ success: false, message: "Credential not found" });
-});
+}));
 
 // 7. OPEN BADGES 3.0 COMPATIBLE JSON-LD ENDPOINT
-badgesRouter.get("/credentials/:credentialId/openbadge.json", async (req: Request, res: Response) => {
-  await ensureDefaultBadges();
+badgesRouter.get("/credentials/:credentialId/openbadge.json", requireAuth, run(async (req: Request, res: Response) => {
+
   const credId = String(req.params.credentialId).trim();
 
   const icRes = await query(
@@ -497,7 +293,9 @@ badgesRouter.get("/credentials/:credentialId/openbadge.json", async (req: Reques
     credentialStatus: {
       id: `${origin}/api/credentials/${row.credential_id}`,
       type: "AstraCredentialStatus",
-      status: row.status === "revoked" ? "Revoked" : "Active",
+      status: row.status === "revoked" ? "Revoked" : row.expires_at && new Date(row.expires_at)<=new Date() ? "Expired" : "Active",
     },
   });
-});
+}));
+
+
